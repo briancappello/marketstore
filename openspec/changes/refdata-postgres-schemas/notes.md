@@ -14,3 +14,29 @@ The cut-over freezes the universe until the Go sync ships (design: Risks). taich
 - **Verified:** 12,994 assets. The active universe (`asset WHERE is_active AND delisted IS NULL`, marketstore's `symbols_query`) is 12,016, equal to Massive ∩ tradable-on-Alpaca, with no difference either way.
 - **marketstore** still ingests its startup universe until its next restart, which is the cut-over (task 5.2). The 632 new symbols are backfilled from `query_start` then.
 - **This is the baseline** that task 5.2 step 8 compares the migrated universe against: 12,016 tickers.
+
+## 0.1 Test baseline (2026-11-28)
+
+Commits: marketstore `c92d19ee`, marketstore-watchlists `3466939`, fin `26829a2`, fa-techan `97f455f`.
+
+- **marketstore:** `go test ./contrib/massive/... ./contrib/watchlist/... ./utils/... ./internal/di/... ./cmd/...`: every package `ok`, none failing. Packages with no tests: `backfill/*/cmd`, `massive/metrics`, `contrib/watchlist`, `utils/log`, `utils/stats`, `utils/test`, `cmd`, `cmd/create`, `cmd/estimate`, `cmd/tool`, `cmd/tool/integrity`, `cmd/tool/wal`.
+- **marketstore-watchlists:** `go test ./...`: all `ok`.
+- **fin:** `uv run pytest --ignore=tests/test_cache.py`: 264 passed, 1 failed (`tests/bt/test_watchlist_streaming_integration.py::TestTopGainersNasdaq100::test_top_10_at_checkpoints`). Without `--ignore`, the import error in `tests/test_cache.py` stops collection. Both failures predate this change.
+- **fa-techan:** `uv run pytest`: 358 passed, 11 deselected, none failing.
+
+## 0.2 Identity coverage of the universe (2026-11-28)
+
+Massive reference tickers against taichi's 12,016-ticker universe (all 12,016 are on Massive):
+
+| | Count | Share |
+|---|---|---|
+| composite FIGI | 10,691 | 88.97% |
+| CIK | 10,116 | 84.19% |
+| no composite FIGI | 1,325 | 11.03% (1,319 equities, 5 bonds, 1 ETF) |
+| FIGI collisions (one FIGI on several tickers, whole Massive list) | 0 | |
+
+**Below the 95% threshold, so D5 is revisited with the user before section 3.** The gaps are not only new listings. `ACGL` (Arch Capital, listed 1995, an S&P 500 member) has no composite or share-class FIGI on either the list or the details endpoint, while `AAPL` has both. The gap is in Massive's data.
+
+## 0.3 Scratch dump (2026-11-28)
+
+`~/backups/fa_techan-taichi-20261128-1347-post-fin-sync.dump` (taichi), copied to p1 as `/tmp/opencode/fa_techan-post-sync.dump`. It restores into `refdata_scratch` (`TEMPLATE template0`) with 0 errors: 35 tables in `public`, 12,994 assets, 12,016 active.

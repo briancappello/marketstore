@@ -2,9 +2,9 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
 
 ## 0. Baseline and measurement
 
-- [ ] 0.1 Record the test baseline in `notes.md`: `go test ./contrib/massive/... ./contrib/watchlist/... ./utils/... ./internal/di/... ./cmd/...` per package, `fin`'s `uv run pytest` (known: `tests/test_cache.py` import error, `test_top_10_at_checkpoints` failing), and `fa-techan`'s test suite.
-- [ ] 0.2 Measure identity coverage of taichi's current universe from Massive's reference tickers (read-only): the share with a composite FIGI, the share with a CIK, and FIGI collisions between tickers. Verify by recording the numbers in `notes.md`. If FIGI coverage is under 95%, revisit D5 with the user before section 3.
-- [ ] 0.3 Take a fresh `pg_dump -Fc` of taichi's `fa_techan` for scratch restores on p1. Verify that it restores into a `TEMPLATE template0` database with 0 errors.
+- [x] 0.1 Record the test baseline in `notes.md`: `go test ./contrib/massive/... ./contrib/watchlist/... ./utils/... ./internal/di/... ./cmd/...` per package, `fin`'s `uv run pytest` (known: `tests/test_cache.py` import error, `test_top_10_at_checkpoints` failing), and `fa-techan`'s test suite.
+- [x] 0.2 Measure identity coverage of taichi's current universe from Massive's reference tickers (read-only): the share with a composite FIGI, the share with a CIK, and FIGI collisions between tickers. Verify by recording the numbers in `notes.md`. If FIGI coverage is under 95%, revisit D5 with the user before section 3.
+- [x] 0.3 Take a fresh `pg_dump -Fc` of taichi's `fa_techan` for scratch restores on p1. Verify that it restores into a `TEMPLATE template0` database with 0 errors.
 
 ## 1. `market` schema and migrations (marketstore)
 
@@ -20,7 +20,7 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
   - add `yahoo_profile_cache` and `sync_run`.
 
   Verify on taichi's dump:
-  - The universe query returns the same 11,794 tickers as `asset WHERE is_active AND delisted IS NULL` did.
+  - The universe query returns the same 12,016 tickers (the baseline after the pre-cut-over sync, `notes.md`) as `asset WHERE is_active AND delisted IS NULL` did.
   - Every security id and `first_listed` is preserved.
   - Opening a second listing for an open ticker fails, and so does a second open listing for one security.
 - [ ] 1.5 Grants (D1). Verify with a test after bootstrap and migrate:
