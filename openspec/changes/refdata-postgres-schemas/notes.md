@@ -40,3 +40,11 @@ Massive reference tickers against taichi's 12,016-ticker universe (all 12,016 ar
 ## 0.3 Scratch dump (2026-11-28)
 
 `~/backups/fa_techan-taichi-20261128-1347-post-fin-sync.dump` (taichi), copied to p1 as `/tmp/opencode/fa_techan-post-sync.dump`. It restores into `refdata_scratch` (`TEMPLATE template0`) with 0 errors: 35 tables in `public`, 12,994 assets, 12,016 active.
+
+### OpenFIGI as a second FIGI source (measured 2026-11-28)
+
+The 1,325 universe tickers without a Massive FIGI were looked up in OpenFIGI's mapping API (`idType: TICKER`, `exchCode: US`, no API key):
+
+- **Found:** 1,031 (77.8%). One ticker had several matches. For `AAPL`, OpenFIGI returns the same composite FIGI as Massive (`BBG000B9XRY4`).
+- **Not found:** 294: 289 equities, mostly preferred shares and exchange-listed bonds (`ACGLN`, `AGNCL`, `ADAMG`, ...), plus 5 bonds. OpenFIGI likely lists those under a different ticker form; that was not explored.
+- **Combined coverage:** Massive, then OpenFIGI, gives 11,722 of 12,016 (97.55%), with 0 FIGI collisions.
