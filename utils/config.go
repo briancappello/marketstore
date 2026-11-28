@@ -76,6 +76,35 @@ type ReplicationSetting struct {
 	ReplayBatchWait     time.Duration
 }
 
+// SQLSetting is the top-level `sql:` section: the Postgres database that holds
+// the reference data (package refdata). nil when the section is absent, which
+// disables reference data.
+type SQLSetting struct {
+	DSN  string
+	Sync SQLSyncSetting
+}
+
+// SQLSyncSetting configures the daily reference-data sync, which runs on the
+// master only.
+type SQLSyncSetting struct {
+	Enabled bool
+	// Time is the daily start, "HH:MM" in America/New_York.
+	Time string
+	// MinVendorFraction: a vendor list smaller than this share of the current
+	// universe is treated as truncated, and the universe is left unchanged.
+	MinVendorFraction float64
+	MassiveAPIKey     string
+	AlpacaAPIKey      string
+	AlpacaAPISecret   string
+	// OpenFIGIAPIKey is optional; it raises OpenFIGI's rate limit.
+	OpenFIGIAPIKey string
+}
+
+const (
+	defaultSQLSyncTime          = "01:30"
+	defaultSQLMinVendorFraction = 0.9
+)
+
 type TriggerSetting struct {
 	Module string
 	On     string
@@ -148,6 +177,7 @@ type MktsConfig struct {
 	NoBackfill     bool
 	StartTime      time.Time
 	Replication    ReplicationSetting
+	SQL            *SQLSetting
 	Triggers       []*TriggerSetting
 	BgWorkers      []*BgWorkerSetting
 	AttrGroupTypes map[string]*AttrGroupConfig // attrgroup name -> schema config
@@ -252,6 +282,18 @@ type aux struct {
 		ReplayBatchCommands int           `yaml:"replay_batch_commands"`
 		ReplayBatchWait     time.Duration `yaml:"replay_batch_wait"`
 	} `yaml:"replication"`
+	SQL *struct {
+		DSN  string `yaml:"dsn"`
+		Sync struct {
+			Enabled           bool     `yaml:"enabled"`
+			Time              string   `yaml:"time"`
+			MinVendorFraction *float64 `yaml:"min_vendor_fraction"`
+			MassiveAPIKey     string   `yaml:"massive_api_key"`
+			AlpacaAPIKey      string   `yaml:"alpaca_api_key"`
+			AlpacaAPISecret   string   `yaml:"alpaca_api_secret"`
+			OpenFIGIAPIKey    string   `yaml:"openfigi_api_key"`
+		} `yaml:"sync"`
+	} `yaml:"sql"`
 	Triggers []struct {
 		Module        string                 `yaml:"module"`
 		On            string                 `yaml:"on"`
@@ -433,6 +475,12 @@ func ParseConfig(data []byte) (*MktsConfig, error) {
 		m.Triggers = append(m.Triggers, triggerSetting)
 	}
 
+	sql, err := parseSQLSetting(&a)
+	if err != nil {
+		return nil, err
+	}
+	m.SQL = sql
+
 	for _, bg := range a.BgWorkers {
 		bgWorkerSetting := &BgWorkerSetting{
 			Module: bg.Module,
@@ -606,4 +654,47 @@ func ParseByteSize(s string) (int64, error) {
 		return 0, fmt.Errorf("byte size %q is too large", s)
 	}
 	return n * mult, nil
+}
+
+func parseSQLSetting(a *aux) (*SQLSetting, error) {
+	if a.SQL == nil {
+		return nil, nil
+	}
+	if a.SQL.DSN == "" {
+		return nil, fmt.Errorf("sql.dsn: required when the sql section is present")
+	}
+	in := a.SQL.Sync
+	out := &SQLSetting{DSN: a.SQL.DSN, Sync: SQLSyncSetting{
+		Enabled:           in.Enabled,
+		Time:              in.Time,
+		MinVendorFraction: defaultSQLMinVendorFraction,
+		MassiveAPIKey:     in.MassiveAPIKey,
+		AlpacaAPIKey:      in.AlpacaAPIKey,
+		AlpacaAPISecret:   in.AlpacaAPISecret,
+		OpenFIGIAPIKey:    in.OpenFIGIAPIKey,
+	}}
+	if out.Sync.Time == "" {
+		out.Sync.Time = defaultSQLSyncTime
+	}
+	if _, err := time.Parse("15:04", out.Sync.Time); err != nil {
+		return nil, fmt.Errorf("sql.sync.time: want HH:MM (America/New_York), got %q", out.Sync.Time)
+	}
+	if in.MinVendorFraction != nil {
+		out.Sync.MinVendorFraction = *in.MinVendorFraction
+	}
+	if f := out.Sync.MinVendorFraction; f <= 0 || f > 1 {
+		return nil, fmt.Errorf("sql.sync.min_vendor_fraction: want a share in (0, 1], got %v", f)
+	}
+	if out.Sync.Enabled {
+		for key, v := range map[string]string{
+			"massive_api_key":   out.Sync.MassiveAPIKey,
+			"alpaca_api_key":    out.Sync.AlpacaAPIKey,
+			"alpaca_api_secret": out.Sync.AlpacaAPISecret,
+		} {
+			if v == "" {
+				return nil, fmt.Errorf("sql.sync.%s: required when sql.sync.enabled is true", key)
+			}
+		}
+	}
+	return out, nil
 }

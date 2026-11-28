@@ -213,3 +213,21 @@ func baseName(path string) string {
 	}
 	return path
 }
+
+// versionsIn lists the versions of the SQL migrations in fsys, from their
+// NNNNN_ file name prefixes.
+func versionsIn(fsys fs.FS) ([]int64, error) {
+	names, err := fs.Glob(fsys, "*.sql")
+	if err != nil {
+		return nil, err
+	}
+	versions := make([]int64, 0, len(names))
+	for _, name := range names {
+		v, err := goose.NumericComponent(name)
+		if err != nil {
+			return nil, fmt.Errorf("migration %s: %w", name, err)
+		}
+		versions = append(versions, v)
+	}
+	return versions, nil
+}

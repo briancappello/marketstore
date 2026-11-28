@@ -122,3 +122,15 @@ Tests in `refdata/grants_test.go`, run as each role through `SET ROLE`:
 - Without the `ALTER DEFAULT PRIVILEGES` lines, the later table is unreadable (`permission denied for table later`).
 
 **Process slip:** `8c1e5e9a` (task 1.4) was committed with a failing test. The fixture dated a past listing before the helper's fixed start date. It was fixed in `29615c58`; the migration was not affected. Commits now run only after the tests pass (`go test ... && git commit`).
+
+## 2.1 `sql:` and startup (2026-11-28)
+
+- **`utils.SQLSetting`.**
+  - `sql.dsn` is required when the section is present.
+  - `sql.sync`: `enabled`, `time` (HH:MM, default `01:30`), `min_vendor_fraction` (in (0, 1], default 0.9), and the API keys. The Massive and Alpaca keys are required when sync is enabled; `openfigi_api_key` is optional.
+  - Without the section, `MktsConfig.SQL` is nil.
+- **Startup** (`cmd/start`) opens `refdata` right after the container is created, before the WAL, triggers and bgworkers.
+- **Checked with a real binary,** against a bootstrapped copy of taichi's dump:
+  - The log shows `[refdata] applied migrations [1 2 3 4] to schema market`, and the universe has 12,016 rows.
+  - With an unreachable DSN, the binary exits 1 with `open reference data (sql.dsn): connect to the reference data: ...`.
+- **Decision (D8):** the master fails startup when it cannot open or migrate the reference data. taichi's unit restarts it every 5 s. A replica logs a version mismatch and starts.

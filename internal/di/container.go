@@ -11,6 +11,7 @@ import (
 
 	"github.com/alpacahq/marketstore/v4/catalog"
 	"github.com/alpacahq/marketstore/v4/frontend"
+	"github.com/alpacahq/marketstore/v4/refdata"
 	"github.com/alpacahq/marketstore/v4/replication"
 	"github.com/alpacahq/marketstore/v4/replication/backfill"
 	"github.com/alpacahq/marketstore/v4/replication/ledger"
@@ -47,6 +48,7 @@ type Container struct {
 	replicaApplierDone       chan struct{}
 	masterLog                *replication.MasterLog
 	replicationLedger        *ledger.Ledger
+	refdata                  *refdata.Store
 }
 
 func NewContainer(cfg *utils.MktsConfig) *Container {

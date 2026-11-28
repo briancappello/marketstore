@@ -215,6 +215,7 @@ sql:
 - **Process-wide instance.** Startup opens it, and `internal/di` wires it. Plugins get it from the public `refdata.Default()`, which returns nil when `refdata` is disabled. `marketstore-watchlists` is a separate module, so it cannot import `internal/di`. A plugin shares the host's package state (see Context), so `Default()` returns the host's instance.
 - **Backfill commands.** `backfill/flatfiles/cmd` and `backfill/rest/cmd` already parse the whole `mkts.yml`. They open their own instance from its `sql:` section with `refdata.Open`, check the schema version, never migrate, and use `Universe()` and `Coverage` instead of `FetchSymbolsFromDB` and `sync_queries`.
 - **No SQL in config.** The removed keys (proposal, BREAKING) fail startup, and fail the backfill commands, with an error that names the key and its replacement, the same style as `backfill_adjusted` in `massive/raw-bars`.
+- **Startup on the master.** `refdata` opens before anything else and migrates. If Postgres is unreachable or a migration fails, startup fails with the error: a master without its reference data would ingest the wrong universe. systemd's `Restart=on-failure` (taichi: every 5 s) retries until Postgres is back. A replica never fails on the schema version: it logs the mismatch and starts.
 - **Without `sql:`,** `refdata` is disabled. The massive plugin then uses its static `symbols` list, and the aggregates are empty, as today without a DSN.
 
 ### D9. Live universe changes on the master

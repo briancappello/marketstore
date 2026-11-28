@@ -127,6 +127,16 @@ func executeStart(cmd *cobra.Command, _ []string) error {
 
 	// New gRPC stream server for replication.
 	c := di.NewContainer(config)
+
+	// Reference data (sql:) opens first: the master migrates its schema, and
+	// plugins started below read it through refdata.Default().
+	refdataStore, err := c.OpenRefdata(globalCtx)
+	if err != nil {
+		return fmt.Errorf("open reference data (sql.dsn): %w", err)
+	}
+	if refdataStore != nil {
+		defer refdataStore.Close()
+	}
 	// Serve the replication log when this instance is a replication master.
 	c.StartReplicationServer()
 	// start TriggerPluginDispatcher

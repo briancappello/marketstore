@@ -524,3 +524,65 @@ func TestParseByteSize(t *testing.T) {
 		assert.Error(t, err, in)
 	}
 }
+
+func TestParseConfig_SQLAbsentDisablesReferenceData(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseConfig([]byte("root_directory: /tmp/x\nlisten_port: 5993\n"))
+	require.NoError(t, err)
+	assert.Nil(t, cfg.SQL)
+}
+
+func TestParseConfig_SQLDefaults(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseConfig([]byte(`
+root_directory: /tmp/x
+listen_port: 5993
+sql:
+  dsn: "postgres://marketstore@localhost:5432/fa_techan"
+`))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.SQL)
+	assert.Equal(t, "postgres://marketstore@localhost:5432/fa_techan", cfg.SQL.DSN)
+	assert.False(t, cfg.SQL.Sync.Enabled)
+	assert.Equal(t, "01:30", cfg.SQL.Sync.Time)
+	assert.InDelta(t, 0.9, cfg.SQL.Sync.MinVendorFraction, 1e-9)
+}
+
+func TestParseConfig_SQLSync(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseConfig([]byte(`
+root_directory: /tmp/x
+listen_port: 5993
+sql:
+  dsn: "postgres://marketstore@localhost:5432/fa_techan"
+  sync:
+    enabled: true
+    time: "02:15"
+    min_vendor_fraction: 0.8
+    massive_api_key: m
+    alpaca_api_key: a
+    alpaca_api_secret: s
+    openfigi_api_key: o
+`))
+	require.NoError(t, err)
+	assert.Equal(t, SQLSyncSetting{
+		Enabled: true, Time: "02:15", MinVendorFraction: 0.8,
+		MassiveAPIKey: "m", AlpacaAPIKey: "a", AlpacaAPISecret: "s", OpenFIGIAPIKey: "o",
+	}, cfg.SQL.Sync)
+}
+
+func TestParseConfig_SQLInvalid(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ yml, want string }{
+		"no dsn":        {"sql:\n  sync:\n    enabled: false\n", "sql.dsn"},
+		"bad time":      {"sql:\n  dsn: x\n  sync:\n    time: '1:30pm'\n", "sql.sync.time"},
+		"bad fraction":  {"sql:\n  dsn: x\n  sync:\n    min_vendor_fraction: 1.5\n", "sql.sync.min_vendor_fraction"},
+		"zero fraction": {"sql:\n  dsn: x\n  sync:\n    min_vendor_fraction: 0\n", "sql.sync.min_vendor_fraction"},
+		"sync, no keys": {"sql:\n  dsn: x\n  sync:\n    enabled: true\n", "required when sql.sync.enabled"},
+		"sync, one key": {"sql:\n  dsn: x\n  sync:\n    enabled: true\n    massive_api_key: m\n    alpaca_api_key: a\n", "sql.sync.alpaca_api_secret"},
+	} {
+		_, err := ParseConfig([]byte("root_directory: /tmp/x\nlisten_port: 5993\n" + tc.yml))
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), tc.want, name)
+	}
+}
