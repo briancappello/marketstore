@@ -48,3 +48,15 @@ The 1,325 universe tickers without a Massive FIGI were looked up in OpenFIGI's m
 - **Found:** 1,031 (77.8%). One ticker had several matches. For `AAPL`, OpenFIGI returns the same composite FIGI as Massive (`BBG000B9XRY4`).
 - **Not found:** 294: 289 equities, mostly preferred shares and exchange-listed bonds (`ACGLN`, `AGNCL`, `ADAMG`, ...), plus 5 bonds. OpenFIGI likely lists those under a different ticker form; that was not explored.
 - **Combined coverage:** Massive, then OpenFIGI, gives 11,722 of 12,016 (97.55%), with 0 FIGI collisions.
+
+## 1.1 Migration runner (2026-11-28)
+
+- **goose v3.26.0.** It is the newest goose that keeps the module on Go 1.24 (`latest` raises the `go` line to 1.26). Every goose version raises three of marketstore's dependencies: `klauspost/compress` 1.10.4 → 1.18.0, `prometheus/procfs` 0.1.3 → 0.15.1, `go.uber.org/multierr` 1.5.0 → 1.11.0.
+  - **`klauspost/compress` encodes stored data** (`executor` compresses variable records with its `snappy`). Proven compatible: a 4 MB payload encoded by 1.10.4 decodes identically with 1.18.0, and the reverse. Mixed versions across master and replica during a rolling deploy are therefore safe.
+  - **The full `go test ./...`** gives 58 packages `ok`, 0 `FAIL`, before and after.
+  - **marketstore-watchlists** links the new versions through its `replace ../marketstore` (`go version -m watchlist.so`). Its own `go.mod` still lists the old ones; tidy it in task 3.4.
+- **Test databases.** Postgres tests read `REFDATA_TEST_DSN`, a URL-form DSN of a role that can create databases. Each test creates its own `TEMPLATE template0` database, drops it afterwards, and skips when the variable is unset. On p1: `postgres://fa_techan:...@127.0.0.1:5432/postgres?sslmode=disable`.
+- **Two bugs the concurrency test caught,** both while creating the schema before goose takes its lock:
+  - Two concurrent `CREATE SCHEMA IF NOT EXISTS` collide on the catalog's unique index, so the creation now takes a transaction-scoped advisory lock.
+  - Inside that lock, `to_regnamespace()` still missed a schema another session had just created. It reads the catalog cache, which an advisory lock does not refresh. The lookup queries `pg_namespace` instead.
+- **Also:** `CREATE SCHEMA IF NOT EXISTS` checks the database's `CREATE` privilege before it checks existence. The runner therefore looks the schema up first, so a role without that privilege (taichi's `marketstore`, once the bootstrap has created the schema) can still migrate.
