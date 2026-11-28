@@ -28,7 +28,8 @@ type retry struct {
 var defaultRetry = retry{attempts: 5, base: 2 * time.Second}
 
 // do sends a request built by newReq, retrying 429 and 5xx responses and
-// transport errors, and decodes a 2xx JSON body into out. A 404 is
+// transport errors, and decodes a 2xx JSON body into out (a *[]byte gets the
+// raw body). A 404 is
 // ErrNotFound and is not retried.
 func do(ctx context.Context, client *http.Client, r retry, newReq func() (*http.Request, error), out any) error {
 	var lastErr error
@@ -53,6 +54,10 @@ func do(ctx context.Context, client *http.Client, r retry, newReq func() (*http.
 				return fmt.Errorf("%s: HTTP %d: %.200s", req.URL.Host, resp.StatusCode, body)
 			default:
 				if out == nil {
+					return nil
+				}
+				if raw, ok := out.(*[]byte); ok {
+					*raw = body
 					return nil
 				}
 				if err := json.Unmarshal(body, out); err != nil {

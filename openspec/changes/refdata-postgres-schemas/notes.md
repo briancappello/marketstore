@@ -379,3 +379,17 @@ Port of fin's `fin/classification.py` and `classify_equities`:
   - The first failures were in the fixture: rows seeded with explicit ids left the sequences at 1.
   - Mutation checks: removing the superseded clear, the change detection, or the keep-on-failure rule each fails a test.
 - Parity with fin's results on real data is part of 6.7.
+
+## 6.5 Index memberships (2026-11-28)
+
+- **Sources** (`vendors.IndexSources`):
+  - Wikipedia for `^DJI` (`List_of_Dow_Jones_Industrial_Average_companies`), `^DJT`, `^DJU` and `^SP500`.
+  - Nasdaq's quote API for `^NDX`.
+
+  These are fin's sources and index tickers.
+  - **Difference from fin:** Wikipedia's reader takes the first `wikitable` whose header has the wanted column, not the first `wikitable`, so a page gaining a table above the components still parses. It strips `NYSE: ` prefixes and footnotes, and writes share classes with a dot.
+- **`refsync.SyncIndexes`.** One fetch and one transaction per index; a failing source records its error with the URL and leaves that index unchanged. Tickers resolve through open listings of any kind (fin used equities only). Unresolved tickers are reported.
+  - **Periods:** a member that leaves gets `valid_to` set to the sync date and keeps its row; a new member starts on it. A membership that ended the same day reopens, because `valid_from` is in the primary key.
+  - **Guard:** a source whose tickers resolve to fewer than 50% of the index's open members is refused as broken, not read as a mass exit.
+- **Tests:** HTML shapes from the live pages (a leading navigation table, `th` row headers, the exchange prefix, footnotes, class shares, a changed page, throttling), the Nasdaq API, and against Postgres: replacement with history, failure isolation, the 50% guard, same-day reopening, and an idempotent rerun. Mutation checks: removing the reopen or the guard each fails its test.
+- **Live run** on a migrated copy of taichi's data: 30, 20, 15, 101 and 503 members, the same 669 memberships as after `fin sync`, with 0 added, 0 ended and 0 unresolved.
