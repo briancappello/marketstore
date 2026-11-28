@@ -236,3 +236,25 @@ Branch `feat/refdata-schemas` of fin (from `chore/fin-stack-build`), pushed: `dc
   - It proves itself: a renamed `market.security.cik` is reported both ways, and an added model column is reported as `add_column`.
   - It skips without `MARKETSTORE_BIN` and `REFDATA_TEST_DSN`.
   - **fin has no CI workflow**, so the test runs wherever those two variables are set. Adding CI is a separate decision.
+
+## 4.5 and 4.6 fa-techan (2026-11-28)
+
+Branch `feat/refdata-schemas` of fa-techan (from `master` `97f455f`), pushed: `2faadbf`. fin follow-ups on its branch: `39c1898` and `791d00b`. These land together, because importing the app imports the admin views.
+
+- **Auth.** `User(fin.db.models.User)` uses joined-table inheritance over `web.user_auth` (`user_id`, `hashed_password`, `is_active`, `is_superuser`, `is_verified`). `AccessToken` is in `web.access_token`, keyed to `fin.user`. fastapi-users sees one model.
+  - *Gotcha:* with two classes named `User` in one registry, string relationship targets are ambiguous, and module paths do not resolve either. Each side therefore references the class object: `relationship(User)` in fin, and a lambda in `access_token`.
+- **Migrations.** `env.py` uses `web.alembic_version`, and autogenerate is limited to `web`. `db upgrade` runs fin's history (to its head) first, and `db fin <cmd>` runs fin's alone. `check_fin_requirements` refuses a pending revision whose `requires_fin` has not been reached. A test covers it, and so did a live run: `alembic upgrade` without fin printed `web revisions need fin revisions ['0001fin'], but fin is at nothing`.
+- **Baseline `0001web`.** It adopts `public.user` (authentication columns into `web.user_auth`) and `public.access_token` (moved). It drops `public.user`, and then `public.alembic_version`. On a fresh database it creates both tables.
+  - **Verified on A, B and C:** the `web` fingerprints are identical (24 lines). C kept 1 user, 17 tokens and 1 `fin.user`. `public` ended empty, with `web` at `0001web` and `fin` at `0001fin`.
+- **Callers rewritten for the new model:**
+  - `app/agent/data.py`: index, sector and industry members and the lists.
+  - The finance API: `assets`, `indexes`, `sectors`, `symbols`, `persisted_watchlists`, plus a new `refdata.py` of shared queries.
+  - `save_watchlist`.
+
+  They read `market.universe`, `classification` and `index_membership`, and resolve tickers through open listings (`fin.db.market.securities_by_ticker`). Members are the universe's securities by their current ticker.
+- **Admin (4.6).** The 9 market views derive from `ReadOnlyModelView` (no create, edit or delete), and a `SecurityAdmin` is added. The views of DataItem, IntradayBar, Stats and Equity are deleted, along with `equity_list.html` and 21 managers.
+  - *Live check* on C, a superuser made with `app users create`, then uvicorn: the login returned 302, and all 12 list pages returned 200. The market lists show no create button, while watchlist, user and token lists do. `/admin/sector/create` returns 403.
+- **Suites:**
+  - fa-techan: 363 passed (the baseline's 358, plus 5 new tests: the auth round trip, the `requires_fin` checks, and the admin structure).
+  - fin: unchanged at its baseline.
+  - The contract test: 3 passed.
