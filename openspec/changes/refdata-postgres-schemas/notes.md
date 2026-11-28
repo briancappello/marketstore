@@ -210,3 +210,29 @@ These two land together, because they share the helpers that were removed.
 - **Fix.** Before moving anything, `00001_adopt` requires `public.alembic_version` to contain `a3c5e7f9b1d2`, the revision `fresh.sql` copies. Otherwise it fails, naming the revisions it found and the fix. The bootstrap grants `marketstore` `SELECT` on `public.alembic_version` for that check.
 - **Ordering rule for the cut-over.** Bring the tables to `a3c5e7f9b1d2` with fin `26829a2` before `refdata/bootstrap.sql`. After the bootstrap, `marketstore` owns them, and old fin gets `must be owner of table equity`. taichi already is at that revision.
 - **Verified on p1's copy:** the fixed binary refuses with nothing moved. After the old-fin upgrade, then bootstrap, migrate applies 1–4. The copy holds 1 user, 17 tokens, 3 research runs, 661 hits, 1 watchlist and 44 positions, used for the fin and fa-techan baselines.
+
+## 4.1–4.4 fin (2026-11-28)
+
+Branch `feat/refdata-schemas` of fin (from `chore/fin-stack-build`), pushed: `dc536e4`, `2bacfe9`, `cc1c997`.
+
+- **4.1 and 4.2, models** (`dc536e4`):
+  - Domain models are `FinModel` in schema `fin`, and the market tables are mapped read-only in `fin.db.market`, with a `before_flush` guard raising `ReadOnlyError`. One registry, so `ForeignKey("market.security.id")` resolves.
+  - `position`, `order`, `trading_signal` and `research_hit` gain `security_id`. `watchlist_asset` becomes `watchlist_security`, with primary key `(security_id, watchlist_id)`, the old column order. `fin.user` (identity), with `watchlist.user_id`.
+  - Deleted: 21 model files, their managers, `fin sync`, `fin.classification` and their tests.
+  - Suite: 253 passed, 1 failed (`test_top_10_at_checkpoints`, as in the baseline). That is the baseline's 264, minus 15 removed tests, plus 4 new ones.
+- **Plan change: `fin sync` is removed in 4.1, not 6.9.** It cannot work once `market` is read-only for Python, and the design disables it at the cut-over anyway. Task 6.7's parity run uses a worktree of fin at `26829a2` (`~/dev/fin-worktrees/fin-26829a2`), with fin's environment, because the worktree cannot build its own (`pymarketstore` is a relative editable path).
+- **D13 refined:** `fin.user` keeps `first_name` and `last_name`, the existing columns, instead of a new `display_name`.
+- **4.3, baseline `0001fin`** (`2bacfe9`):
+  - The version table is `fin.alembic_version`, and autogenerate is limited to `fin`.
+  - It adopts the 10 tables from `public` (with rows, ids and sequences) and reshapes them, or creates them fresh. `fin.user` is copied from `public.user`'s identity columns, and the sequence continues. The junk tables and the `freq` enum are dropped. `public.alembic_version` is dropped once only fin's revisions are left in it.
+  - It requires `market.security` (marketstore first).
+  - **Verified on three scratch databases** (A fresh, B taichi's copy, C p1's copy): identical `fin` fingerprints (209 catalog lines, grants included), `market` untouched, and autogenerate on B and C reports no changes. C kept 1 user (the next id is 2), 3 research runs and 661 hits, 44 positions (max id 222), and its watchlist entry still points at security 1 (`A`).
+- **Fixed along the way:**
+  - The naming convention `ix_%(column_0_label)s` puts the schema into index names. It is now `ix_%(table_name)s_%(column_0_name)s`, so names stay `ix_watchlist_name` and so on.
+  - Autogenerate ordered the tables wrongly because of the `position`/`trading_signal` foreign-key cycle. The tables are now in dependency order, with one deferred foreign key.
+  - Six server defaults from the old history (`'{}'`, `'running'`, `false`) are now declared on the models.
+- **4.4, contract test** (`cc1c997`), `tests/test_market_contract.py`:
+  - It runs marketstore's `tool refdata migrate` (`MARKETSTORE_BIN`), then fin's baseline, on an empty database, and compares `market` with `fin.db.market` and `fin` with the models.
+  - It proves itself: a renamed `market.security.cik` is reported both ways, and an added model column is reported as `add_column`.
+  - It skips without `MARKETSTORE_BIN` and `REFDATA_TEST_DSN`.
+  - **fin has no CI workflow**, so the test runs wherever those two variables are set. Adding CI is a separate decision.

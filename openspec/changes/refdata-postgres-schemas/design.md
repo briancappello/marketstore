@@ -257,7 +257,7 @@ This replaces the current stitched setup, and corrects the shared-table, branch-
 
 ### D13. `user` identity in `fin`, authentication in `web`
 
-- **`fin.user`:** `id` (integer, as fa-techan's `SQLAlchemyBaseUserTable[int]` uses today, ids preserved), `email` (unique), `display_name`, `created_at`.
+- **`fin.user`:** `id` (integer, as fa-techan's `SQLAlchemyBaseUserTable[int]` uses today, ids preserved), `email` (unique), `first_name`, `last_name`, `created_at`, `updated_at`: the identity columns of today's `public.user`.
 - **`web.user_auth`:** `user_id` (PK, FK `fin.user`), `hashed_password`, `is_active`, `is_superuser`, `is_verified`.
 - **One model for fastapi-users.** `fa-techan`'s `User` subclasses `fin`'s `User` with joined-table inheritance over `web.user_auth`, so fastapi-users still sees one model with every field it expects.
 - **Elsewhere in `web`:** `access_token` references `fin.user`. fa-techan has no OAuth table today.
