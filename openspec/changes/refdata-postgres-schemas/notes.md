@@ -109,3 +109,16 @@ The empty database and the copy still produce identical `pg_dump -s -n market` o
 - The view `market.universe` is the one definition of the universe.
 - `sync_run` has no `dry_run` column, because a dry run writes no row.
 - The source names are mapped as above.
+
+## 1.5 Grants (2026-11-28)
+
+Tests in `refdata/grants_test.go`, run as each role through `SET ROLE`:
+- **`fa_techan`** reads `market.security` and `market.universe`. Its `UPDATE`, `INSERT` and `DELETE` fail with `permission denied`.
+- **`fa_techan`** can create `fin.watchlist_security` with a foreign key to `market.security`.
+- **A later migration's table** (`00999_later`, applied as `marketstore`) is readable by `market_reader` and `fa_techan`, and not writable by `market_reader`.
+
+**Mutation checks:**
+- Without `REFERENCES`, the foreign key fails with `permission denied for table security`.
+- Without the `ALTER DEFAULT PRIVILEGES` lines, the later table is unreadable (`permission denied for table later`).
+
+**Process slip:** `8c1e5e9a` (task 1.4) was committed with a failing test. The fixture dated a past listing before the helper's fixed start date. It was fixed in `29615c58`; the migration was not affected. Commits now run only after the tests pass (`go test ... && git commit`).

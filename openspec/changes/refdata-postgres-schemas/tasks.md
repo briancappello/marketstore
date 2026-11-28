@@ -23,7 +23,7 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
   - The universe query returns the same 12,016 tickers (the baseline after the pre-cut-over sync, `notes.md`) as `asset WHERE is_active AND delisted IS NULL` did.
   - Every security id and `first_listed` is preserved.
   - Opening a second listing for an open ticker fails, and so does a second open listing for one security.
-- [ ] 1.5 Grants (D1). Verify with a test after bootstrap and migrate:
+- [x] 1.5 Grants (D1). Verify with a test after bootstrap and migrate:
   - the `fa_techan` role's `UPDATE market.security` fails with `permission denied`;
   - a foreign key from a `fa_techan`-owned table to `market.security` can be created;
   - `market_reader` can read a table created by a later scratch migration.
