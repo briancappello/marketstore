@@ -586,3 +586,59 @@ func TestParseConfig_SQLInvalid(t *testing.T) {
 		assert.Contains(t, err.Error(), tc.want, name)
 	}
 }
+
+func TestParseConfig_RemovedSQLKeysFail(t *testing.T) {
+	t.Parallel()
+	massive := func(key string) string {
+		return `
+bgworkers:
+  - module: massive.so
+    name: MassiveFetcher
+    config:
+      api_key: k
+      ` + key + `
+`
+	}
+	aggregate := func(key string) string {
+		return `
+bgworkers:
+  - module: watchlist.so
+    name: WatchlistBaselines
+    config:
+      strategy_config:
+        SECTOR_AGGREGATE:
+          refresh: 1h
+          ` + key + `
+`
+	}
+	for name, tc := range map[string]struct{ yml, want string }{
+		"symbols_dsn":     {massive(`symbols_dsn: "postgres://x"`), "bgworkers[MassiveFetcher].config.symbols_dsn is removed"},
+		"symbols_query":   {massive(`symbols_query: "SELECT 1"`), "bgworkers[MassiveFetcher].config.symbols_query is removed"},
+		"sync_queries":    {massive("sync_queries: {1Min: {read: x}}"), "bgworkers[MassiveFetcher].config.sync_queries is removed"},
+		"aggregate dsn":   {aggregate(`dsn: "postgres://x"`), "strategy_config.SECTOR_AGGREGATE.dsn is removed"},
+		"aggregate query": {aggregate(`query: "SELECT 1"`), "strategy_config.SECTOR_AGGREGATE.query is removed"},
+	} {
+		_, err := ParseConfig([]byte("root_directory: /tmp/x\nlisten_port: 5993\n" + tc.yml))
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), tc.want, name)
+		assert.Contains(t, err.Error(), "sql.dsn", name)
+	}
+}
+
+func TestParseConfig_StrategyConfigWithoutSQLKeysIsFine(t *testing.T) {
+	t.Parallel()
+	_, err := ParseConfig([]byte(`
+root_directory: /tmp/x
+listen_port: 5993
+bgworkers:
+  - module: watchlist.so
+    name: WatchlistBaselines
+    config:
+      strategy_config:
+        SECTOR_AGGREGATE:
+          refresh: 1h
+        SMA_CROSS_UP:
+          length: 20
+`))
+	assert.NoError(t, err)
+}

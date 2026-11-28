@@ -482,6 +482,9 @@ func ParseConfig(data []byte) (*MktsConfig, error) {
 	m.SQL = sql
 
 	for _, bg := range a.BgWorkers {
+		if err := checkRemovedSQLKeys(bg.Name, bg.Config); err != nil {
+			return nil, err
+		}
 		bgWorkerSetting := &BgWorkerSetting{
 			Module: bg.Module,
 			Name:   bg.Name,
@@ -697,4 +700,60 @@ func parseSQLSetting(a *aux) (*SQLSetting, error) {
 		}
 	}
 	return out, nil
+}
+
+// removedSQLKeys are plugin config keys that held Postgres DSNs or SQL before
+// the top-level sql: section (refdata) replaced them.
+var removedSQLKeys = map[string]string{
+	"symbols_dsn":   "the universe is read from the top-level sql: section",
+	"symbols_query": "the universe is read from the top-level sql: section (market.universe)",
+	"sync_queries":  "backfill coverage is recorded through the top-level sql: section",
+}
+
+// checkRemovedSQLKeys fails on the removed keys, naming the key and its
+// replacement: the massive plugin's symbols_dsn, symbols_query and
+// sync_queries, and dsn or query in any strategy_config entry (the sector and
+// industry aggregates).
+func checkRemovedSQLKeys(worker string, config map[string]interface{}) error {
+	for key, why := range removedSQLKeys {
+		if _, ok := config[key]; ok {
+			return fmt.Errorf("bgworkers[%s].config.%s is removed: %s; delete the key and configure sql.dsn",
+				worker, key, why)
+		}
+	}
+	strategies, ok := asStringMap(config["strategy_config"])
+	if !ok {
+		return nil
+	}
+	for name, raw := range strategies {
+		sc, ok := asStringMap(raw)
+		if !ok {
+			continue
+		}
+		for _, key := range []string{"dsn", "query"} {
+			if _, ok := sc[key]; ok {
+				return fmt.Errorf("bgworkers[%s].config.strategy_config.%s.%s is removed: "+
+					"sectors and industries are read from the top-level sql: section; delete the key and configure sql.dsn",
+					worker, name, key)
+			}
+		}
+	}
+	return nil
+}
+
+// asStringMap reads a YAML mapping. yaml.v2 decodes nested mappings as
+// map[interface{}]interface{}.
+func asStringMap(v interface{}) (map[string]interface{}, bool) {
+	switch m := v.(type) {
+	case map[string]interface{}:
+		return m, true
+	case map[interface{}]interface{}:
+		out := make(map[string]interface{}, len(m))
+		for k, val := range m {
+			out[fmt.Sprint(k)] = val
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }

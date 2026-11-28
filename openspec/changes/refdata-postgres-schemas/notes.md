@@ -143,3 +143,10 @@ Tests in `refdata/grants_test.go`, run as each role through `SET ROLE`:
 - **`Coverage(vendor)`** has `Read`, `ExtendOldest` (`LEAST`) and `ExtendNewest` (`GREATEST`) for the keys `1Min` (`minutely_*`) and `1D` (`daily_*`), the two that taichi's `sync_queries` configure. Other keys fail with `ErrNoCoverageColumns`; `Tracks(key)` tells a caller in advance.
   - **Upsert, where the old queries only updated:** `fin sync` created each coverage row, and the Go sync must not depend on that.
 - **Tests:** all pass, also with `-race`.
+
+## 2.3 Removed keys (2026-11-28)
+
+- **Where the check lives.** `utils.ParseConfig` rejects the old keys in any bgworker: `symbols_dsn`, `symbols_query` and `sync_queries`, plus `dsn` and `query` inside any `strategy_config` entry. The error names the key path (for example `bgworkers[WatchlistBaselines].config.strategy_config.SECTOR_AGGREGATE.dsn is removed`) and `sql.dsn`.
+  - *Why there:* the server and both backfill commands parse `mkts.yml` with it, so one check covers all three. In the plugin, a construction error is only logged and startup goes on.
+- **Checked on p1's real `mkts.yml`:** the flat-files and REST backfill commands both exit 1 with that error.
+- **Deploy caveat.** From this commit, a marketstore built from `master` refuses taichi's and p1's current `mkts.yml`, and the readers in section 3 still use the removed keys. So `master` must not be deployed, and p1 must not be rebuilt and restarted from it, until the cut-over (5.2), when the code and the configs change together. p1's running binary is unaffected.
