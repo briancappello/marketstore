@@ -22,8 +22,12 @@ BEGIN
                 NULL;
             END;
         END IF;
-        -- Also for a role that existed without it.
-        EXECUTE format('ALTER ROLE %I LOGIN', r);
+        -- Also for a role that existed without it. Only then: an ALTER of
+        -- the shared role row collides with a concurrent bootstrap of another
+        -- database ("tuple concurrently updated").
+        IF NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname = r) THEN
+            EXECUTE format('ALTER ROLE %I LOGIN', r);
+        END IF;
     END LOOP;
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO marketstore, market_reader', current_database());
 END
