@@ -258,3 +258,37 @@ Branch `feat/refdata-schemas` of fa-techan (from `master` `97f455f`), pushed: `2
   - fa-techan: 363 passed (the baseline's 358, plus 5 new tests: the auth round trip, the `requires_fin` checks, and the admin structure).
   - fin: unchanged at its baseline.
   - The contract test: 3 passed.
+
+## 5.1 Cut-over rehearsal (2026-11-28)
+
+**Setup.** A copy of taichi's dump (`refdata_scratch`, owned by `fa_techan`, like taichi's database), plus a stand-in "existing user" inserted the old way: `public.user` id 7 with a fastapi-users password hash, a token `pre-cutover-token`, and a watchlist `kept` of AAPL and NVDA. taichi has no app users.
+
+**Steps and timings,** on a fresh copy, with nanosecond `date` arithmetic (p1 has no `bc`):
+
+| Step | Time |
+|---|---|
+| 1. backup (`pg_dump -Fc`, 526 kB) | 71 ms |
+| 3. `refdata/bootstrap.sql` (superuser) | 20 ms |
+| 4. `marketstore tool refdata migrate` (as `marketstore`) | 349 ms |
+| 5. `uv run db upgrade head` (fin, then web) | 2.8 s |
+
+The migration takes about 3.3 s. The cut-over's downtime is stopping and starting the services.
+
+**Results:**
+- **The universe** equals the pre-migration `asset WHERE is_active AND delisted IS NULL`: 12,016 rows of id, ticker and listed date.
+- **A scratch marketstore** (the real massive and watchlist `.so` files, `sql:` as `marketstore`; massive pointed at a dead `ws_server` with `--no-backfill`, so it never connected to Massive) logged:
+  - `[refdata] schema market is up to date`
+  - `[massive] loaded 12016 symbols from the universe (5987 with listing dates)`
+  - `[sector_aggregate] loaded 6126 mappings` and `[industry_aggregate] loaded 5957 mappings`.
+- **The backfill commands,** with `-symbols AAPL` for one day: flat-files (1 row) and REST, both exit 0.
+- **fa-techan (uvicorn on the copy):**
+  - The existing user logs in (`/auth/v1/jwt/login`), and the new token and the pre-cut-over token both pass `/api/v1/protected` ("Hello Existing User!"). `/users/me` returns id 7. A wrong password returns 400.
+  - Watchlist 3 still returns AAPL and NVDA. `/finance/symbols` returns 6,154 equities, and `/finance/sectors` 11 sectors covering 6,126 equities.
+
+**Defects the rehearsal found, all fixed:**
+- **The bootstrap left an existing role without `LOGIN`** (`68dd5ff7`). It now runs `ALTER ROLE ... LOGIN`, with a test.
+- **The backfill tools matched `module == "massive.so"` exactly** (Tier 3, `1b9b6be1`). A module configured as a path was not found, and flat-files then panicked on the nil config. They now match the file name, and flat-files exits with a clear error.
+- **A replica accepted gRPC writes** (Tier 3, `21b71d69`). `GRPCService.Write` called `executor.WriteCSM` instead of the service's writer, which is the `ErrorWriter` on a replica; the HTTP path was already right. A regression test fails without the fix.
+  - **Found by accident.** The flat-files tool's default `localhost:5995` is p1's running replica, so the rehearsal wrote AAPL `1D` 2026-11-25 into p1. That bar is identical to taichi's (both came from the same Massive data), so p1 and taichi still agree.
+
+**Cleaned up:** the scratch configs with taichi's keys were deleted, and the scratch databases dropped. `refdata_scratch` and the p1 dump copy are kept for the parity run (6.7).

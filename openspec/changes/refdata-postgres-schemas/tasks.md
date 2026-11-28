@@ -56,7 +56,7 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
 
 ## 5. Cut-over on taichi (needs the user's approval)
 
-- [ ] 5.1 Rehearse the full cut-over on a p1 scratch database restored from task 0.3: bootstrap, the marketstore migrations, the `fin` and `fa-techan` upgrades, then start a scratch marketstore against it and run both backfill commands with `-symbols` set to one ticker and a one-day `-from`/`-to` range. Verify that the universe equals the pre-migration query and that the fa-techan app logs in an existing user. Record the elapsed time of each step in `notes.md`.
+- [x] 5.1 Rehearse the full cut-over on a p1 scratch database restored from task 0.3: bootstrap, the marketstore migrations, the `fin` and `fa-techan` upgrades, then start a scratch marketstore against it and run both backfill commands with `-symbols` set to one ticker and a one-day `-from`/`-to` range. Verify that the universe equals the pre-migration query and that the fa-techan app logs in an existing user. Record the elapsed time of each step in `notes.md`.
 - [ ] 5.2 Deploy `master` to taichi or p1 only here: from 2.3 on, it refuses their current `mkts.yml` (`notes.md`). Record in `notes.md`: taichi's marketstore commit, the `fin` and `fa-techan` heads, the old `mkts.yml`, and the backup path. Find and disable any scheduled `fin sync` (cron or systemd timer). Then cut over this weekend (design: Migration Plan step 5). Verify the universe count, the aggregates' mapping counts in the log, a fa-techan login, and the next 03:00 overnight backfill and 06:00 parity checks. From here until task 6.8 the universe is frozen (design: Risks).
 
 ## 6. The sync in Go (marketstore)
