@@ -319,3 +319,17 @@ The migration takes about 3.3 s. The cut-over's downtime is stopping and startin
 | Screener | 4,311 NASDAQ tiers (1,437 + 1,220 + 1,654) | fin's three counts |
 | Screener | 6,577 tickers with an industry | — |
 | OpenFIGI | ACGL, AAC and AAPL FIGIs | the earlier probe |
+
+## 6.2 Universe planning and identity (2026-11-28)
+
+`refdata/refsync.Build` is a pure function from the known securities, the Massive and Alpaca lists and the OpenFIGI answers to a `Plan`: new securities, closed listings, renames and returns, identity fills, deactivations and reactivations, plus the run's counts.
+
+**How it resolves identity:**
+- **Truncation (D7).** An empty list, or one under `min_vendor_fraction` of the current universe, aborts with nothing planned. There is no cap on the size of a change.
+- **Two passes (D5).** FIGI matches claim their securities first. The remaining tickers then resolve by their open listing (rule 2, and the CIK rule) or become new securities (rule 3). A ticker whose holder a FIGI already claimed under another ticker is new, so one security never gets two open tickers.
+- **Effective FIGI** is Massive's, else OpenFIGI's. A FIGI used by more than one ticker in the run counts as `figi_collision` and is ignored for those tickers.
+- **Closing on reuse.** A ticker claimed by one security closes any other holder's open listing, including after a FIGI rename onto a held ticker; otherwise the unique index would refuse it. A changed CIK on a ticker without a FIGI is reuse too.
+- **New securities** are made only for tickers in the target (Massive, and tradable on Alpaca), as `fin sync` did.
+- **Delisting** is decided per security, after identity. Not on Massive, and its ticker not on Alpaca: the listing closes. On Alpaca only: deactivated, with the listing open.
+
+**Tests:** 17, covering every scenario of `specs/refdata/universe-sync` (the universe phase) and `specs/refdata/securities` (identity), plus the claimed-ticker and legacy-identity cases. Mutation checks: removing the claimed-ticker close fails `TestARenameOntoATickerAnotherSecurityHolds`, and disabling the truncation check fails `TestATruncatedListChangesNothing`.
