@@ -292,3 +292,30 @@ The migration takes about 3.3 s. The cut-over's downtime is stopping and startin
   - **Found by accident.** The flat-files tool's default `localhost:5995` is p1's running replica, so the rehearsal wrote AAPL `1D` 2026-11-25 into p1. That bar is identical to taichi's (both came from the same Massive data), so p1 and taichi still agree.
 
 **Cleaned up:** the scratch configs with taichi's keys were deleted, and the scratch databases dropped. `refdata_scratch` and the p1 dump copy are kept for the parity run (6.7).
+
+## 6.1 Vendor clients (2026-11-28)
+
+`refdata/vendors`:
+- **Massive:** `Tickers`, with paging and the type filter (`KindOfType`, fin's `MODEL_TICKER_TYPES`), and `Details` (SIC code, list date).
+- **Alpaca:** `Assets`, raw JSON.
+- **OpenFIGI:** `Map`, batched (10 or 100 per request), paced (25 requests a minute, or 25 per 6 s with a key) and retrying. A lookup failure is listed, not an error.
+- **Nasdaq screener:** `Screen`, five screens read concurrently. A failed screen is listed, and it is an error only if all five fail.
+- **Shared:** one retrying JSON request: 429, 5xx and transport errors are retried with backoff, and a 404 is `ErrNotFound`.
+
+**Recorded-response tests:**
+- An Alpaca `TXSE` asset.
+- A Massive ticker without a primary exchange.
+- Massive pagination, the type and lower-case filters, and details including a 404.
+- Throttling, then success, and giving up.
+- OpenFIGI's 429, no match, several matches, a per-job error, and the API being down (not an error).
+- The screener's share-class slash, the `^` rows, and one failed screen.
+
+**Live check** (taichi's keys, read-only):
+
+| Source | Count | Agrees with |
+|---|---|---|
+| Massive | 12,055 tickers (1,347 without a FIGI) | `fin sync` today |
+| Alpaca | 14,439 assets, 13,520 tradable | `fin sync` today |
+| Screener | 4,311 NASDAQ tiers (1,437 + 1,220 + 1,654) | fin's three counts |
+| Screener | 6,577 tickers with an industry | — |
+| OpenFIGI | ACGL, AAC and AAPL FIGIs | the earlier probe |
