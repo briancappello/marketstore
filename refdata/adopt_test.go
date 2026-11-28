@@ -37,6 +37,18 @@ func legacySchema(t *testing.T, db *sql.DB) {
 			SELECT 7, 'USD', 'United States dollar', 'dollar', '$';
 		INSERT INTO public.sector (name) VALUES ('Technology'), ('Energy');`)
 	require.NoError(t, err)
+	finAtRevision(t, db, "a3c5e7f9b1d2")
+}
+
+// finAtRevision records the alembic revisions fin and fa-techan left in
+// public.alembic_version.
+func finAtRevision(t *testing.T, db *sql.DB, finRev string) {
+	t.Helper()
+	_, err := db.Exec(`SET ROLE fa_techan;
+		CREATE TABLE public.alembic_version (version_num varchar(32) PRIMARY KEY);
+		INSERT INTO public.alembic_version VALUES ('bd1e56f14382'), ('` + finRev + `');
+		RESET ROLE;`)
+	require.NoError(t, err)
 }
 
 // inPublic rewrites fresh.sql's schema qualifiers from market to public. Only
@@ -108,8 +120,8 @@ func TestAdoptMovesTheTablesWithTheirRowsAndIds(t *testing.T) {
 
 	var publicLeft int
 	require.NoError(t, db.QueryRow(
-		"SELECT count(*) FROM pg_tables WHERE schemaname = 'public'").Scan(&publicLeft))
-	assert.Zero(t, publicLeft, "every reference table left public")
+		"SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'alembic_version'").Scan(&publicLeft))
+	assert.Zero(t, publicLeft, "every reference table left public (fin's baseline drops alembic_version)")
 
 	var code string
 	require.NoError(t, db.QueryRow("SELECT iso_code FROM market.currency WHERE id = 7").Scan(&code))
@@ -156,4 +168,30 @@ func TestMigrateRefusesARoleThatDoesNotOwnTheSchema(t *testing.T) {
 	_, err = refdata.Migrate(context.Background(), db) // the superuser
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "as its owner marketstore")
+}
+
+func TestAdoptRefusesTablesOfAnOlderFinRevision(t *testing.T) {
+	// p1's database was at fin 880dbe47a5b7, before the classification
+	// columns: migration 2 would have failed after migration 1 moved the
+	// tables.
+	dsn := refdatatest.NewDatabase(t)
+	db := refdatatest.Open(t, dsn)
+	roles(t, db)
+	fresh, err := os.ReadFile("adopt/fresh.sql")
+	require.NoError(t, err)
+	_, err = db.Exec("GRANT CREATE ON SCHEMA public TO fa_techan; SET ROLE fa_techan;\n" +
+		inPublic(string(fresh)) + "\nRESET ROLE;")
+	require.NoError(t, err)
+	finAtRevision(t, db, "880dbe47a5b7")
+
+	err = bootstrapAndMigrate(t, dsn)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not at fin revision a3c5e7f9b1d2")
+
+	var moved bool
+	require.NoError(t, db.QueryRow("SELECT to_regclass('market.asset') IS NOT NULL").Scan(&moved))
+	assert.False(t, moved, "nothing moved")
+	var applied int
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM market.goose_db_version WHERE version_id > 0").Scan(&applied))
+	assert.Zero(t, applied)
 }

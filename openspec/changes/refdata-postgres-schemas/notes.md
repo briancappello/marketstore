@@ -203,3 +203,10 @@ These two land together, because they share the helpers that were removed.
   - The same database gives 6,126 universe equities with a sector and 5,957 with an industry by direct SQL.
   
   So the plugin shares the host's `refdata.Default()`.
+
+## `00001_adopt` now checks the fin revision first (2026-11-28, found in 4.3)
+
+- **Found with a copy of p1's database.** It was at fin `880dbe47a5b7`, before the classification columns. taichi is at `a3c5e7f9b1d2`. `00001_adopt` moved the tables, then `00002` failed on `equity.classification_source`. goose commits each migration on its own, so the database was left half-migrated, with the tables moved and not reshaped.
+- **Fix.** Before moving anything, `00001_adopt` requires `public.alembic_version` to contain `a3c5e7f9b1d2`, the revision `fresh.sql` copies. Otherwise it fails, naming the revisions it found and the fix. The bootstrap grants `marketstore` `SELECT` on `public.alembic_version` for that check.
+- **Ordering rule for the cut-over.** Bring the tables to `a3c5e7f9b1d2` with fin `26829a2` before `refdata/bootstrap.sql`. After the bootstrap, `marketstore` owns them, and old fin gets `must be owner of table equity`. taichi already is at that revision.
+- **Verified on p1's copy:** the fixed binary refuses with nothing moved. After the old-fin upgrade, then bootstrap, migrate applies 1–4. The copy holds 1 user, 17 tokens, 3 research runs, 661 hits, 1 watchlist and 44 positions, used for the fin and fa-techan baselines.

@@ -39,6 +39,45 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA %[1]s GRANT SELECT, REFERENCES ON TABLES TO %
 ALTER DEFAULT PRIVILEGES IN SCHEMA %[1]s GRANT SELECT ON TABLES TO %[3]s;
 `, Schema, AppRole, ReaderRole)
 
+// finRevision is fin's last alembic revision before this change. fresh.sql
+// and the later migrations assume the adopted tables have its shape.
+const finRevision = "a3c5e7f9b1d2"
+
+// checkFinRevision refuses to adopt tables of any other fin revision: a later
+// migration would fail halfway (goose commits each migration on its own),
+// leaving the reference tables moved but not reshaped.
+func checkFinRevision(ctx context.Context, tx *sql.Tx) error {
+	var revisions []string
+	var hasTable bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.alembic_version') IS NOT NULL").Scan(&hasTable); err != nil {
+		return fmt.Errorf("look up public.alembic_version: %w", err)
+	}
+	if hasTable {
+		rows, err := tx.QueryContext(ctx, "SELECT version_num FROM public.alembic_version ORDER BY 1")
+		if err != nil {
+			return fmt.Errorf("read public.alembic_version: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				return fmt.Errorf("read public.alembic_version: %w", err)
+			}
+			if v == finRevision {
+				return nil
+			}
+			revisions = append(revisions, v)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read public.alembic_version: %w", err)
+		}
+	}
+	return fmt.Errorf("the reference tables in public are not at fin revision %s (public.alembic_version: %v): "+
+		"upgrade them with fin 26829a2 (cd fa-techan && uv run db upgrade heads) as their owner, "+
+		"before refdata/bootstrap.sql hands them to %s; then bootstrap and migrate again",
+		finRevision, revisions, OwnerRole)
+}
+
 // adoptMigration is version 1, 00001_adopt. It is a Go migration because it
 // branches: an existing database's tables move, a fresh one's are created.
 func adoptMigration() *goose.Migration {
@@ -68,6 +107,9 @@ func adopt(ctx context.Context, tx *sql.Tx) error {
 
 	switch {
 	case len(missing) == 0:
+		if err := checkFinRevision(ctx, tx); err != nil {
+			return err
+		}
 		for _, t := range adoptedTables {
 			stmt := fmt.Sprintf("ALTER TABLE %s SET SCHEMA %s",
 				pgx.Identifier{"public", t}.Sanitize(), pgx.Identifier{Schema}.Sanitize())

@@ -49,3 +49,12 @@ BEGIN
     END LOOP;
 END
 $$;
+
+-- 00001_adopt checks the fin revision of the tables it adopts.
+DO $$
+BEGIN
+    IF to_regclass('public.alembic_version') IS NOT NULL THEN
+        GRANT SELECT ON public.alembic_version TO marketstore;
+    END IF;
+END
+$$;
