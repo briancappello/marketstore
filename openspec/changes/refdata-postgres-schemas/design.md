@@ -131,27 +131,42 @@ The bootstrap transfers ownership of the marketstore rows of this table only.
 
 ### D5. Identity resolution
 
-The sync matches each Massive ticker to a security in this order:
-1. **The composite FIGI matches a security.** It is the same security.
+**Where the FIGI comes from.** Massive has no composite FIGI for 11% of the universe (`notes.md`, 0.2). The gaps include long-listed companies such as `ACGL`, not only new listings. So each Massive ticker gets an *effective FIGI*:
+1. **Massive's composite FIGI**, when it gives one.
+2. **Otherwise OpenFIGI's.** The sync looks the ticker up in OpenFIGI's mapping API (`idType: TICKER`, `exchCode: US`) on every run, for every ticker without a Massive FIGI. That is about 1,300 tickers today: 14 requests with an API key, or about 6 minutes without one. Massive and OpenFIGI agree where both answer (`AAPL`: `BBG000B9XRY4`).
+   - A lookup that returns several securities gives no FIGI.
+   - When OpenFIGI fails or throttles after retries, those tickers have no FIGI for this run. That is not an error: it only means the CIK rule below decides them.
+
+Together the two sources cover 97.55% of the universe, with no collisions (`notes.md`). The remaining 2.5% is mostly preferred shares and exchange-listed bonds.
+
+**Matching.** The sync matches each Massive ticker to a security in this order:
+1. **The effective FIGI matches a security.** It is the same security.
    - Its open listing for that ticker continues.
    - If the security holds a different open ticker, that is a **rename**: close the old listing and open the new one.
-2. **No FIGI match, but the ticker's open listing belongs to a security without a FIGI** (legacy rows before the backfill). It is the same security, and the FIGI is recorded.
+2. **No FIGI match, but the ticker's open listing belongs to a security without a FIGI** (legacy rows before the first sync). It is the same security, and the FIGI is recorded. The exception is a CIK mismatch (below), which makes it rule 3.
 3. **Otherwise** it is a **new security.** If another security still holds the ticker's open listing, that listing is closed first. That is ticker reuse: the old security keeps its history and stops matching the ticker.
 
-**No usable FIGI.** Two cases bypass rules 1–3 and match by ticker only: the ticker's open listing, if any, is the same security, whatever FIGI that security has. Otherwise it is a new security. The run counts these tickers as `identity_unverified`.
-- **Massive gives no composite FIGI** (some new listings and ETFs). A FIGI that is missing for one day therefore never splits a security.
-- **A FIGI collision:** in one Massive response, two or more tickers carry the same composite FIGI. The FIGI is ignored for those tickers, so they cannot "rename" back and forth. The run also counts them as `figi_collision`.
+**No usable FIGI: the CIK decides.** A ticker has no usable FIGI when neither source gives one, or when one FIGI is effective for two or more tickers in the same run (a collision, counted as `figi_collision`). For such a ticker:
+- **It is reuse** when the ticker's open listing belongs to a security whose CIK is known and differs from Massive's CIK for the ticker. A different SEC registrant is a different company. The result is a new security, as in rule 3.
+- **Otherwise it is the same security** as the ticker's open listing, whatever FIGI that security has, or a new security when there is no open listing. The run counts it as `identity_unverified`.
+
+So a FIGI that is missing for a day never splits a security. A collision cannot make tickers "rename" back and forth. And a recycled ticker is caught even without a FIGI, as long as the new company has a different CIK.
+
+CIK cannot tell apart two securities of one company (a share class reusing a sibling's ticker). Without a FIGI that case is matched by ticker, and counted as unverified.
 
 **Delisting is decided per security, after identity.** All Massive tickers are resolved first. A security is on Massive when some Massive ticker resolved to it. Alpaca has no FIGI, so a security is on Alpaca when its resolved open ticker is tradable there. After FB→META, the security is therefore renamed, not delisted.
 
-*Alternative:* match by CIK. CIK identifies the issuer, not the security. One company has several share classes and warrants (PSNY, PSNYW), so CIK alone would merge them.
+*Alternatives:*
+- **Match by CIK alone.** CIK identifies the issuer, not the security. One company has several share classes and warrants (PSNY, PSNYW), so CIK alone would merge them. That is why it is only the tiebreaker when there is no FIGI.
+- **Massive's FIGI only, ticker as the fallback.** That leaves 11% of the universe, including S&P 500 members, with no protection against a recycled ticker.
+- **Massive's `list_date` as a reuse signal.** It was not measured, and a rename's `list_date` behaviour is unknown.
 
 ### D6. The sync is a core service on the master
 
 - **Location.** `refdata/sync` lives in the marketstore binary, not in a plugin.
   - *Why:* both the massive plugin and the watchlist plugin consume its output, and a plugin's lifetime and config are its own.
   - *How it runs:* it runs when `sql.sync.enabled` is true and the instance is the master (no `replication.master_host`).
-- **Vendor clients.** They are ported from `fin`: Massive reference tickers and ticker details (SIC), Alpaca assets (raw JSON, so an exchange that is new to the vendor cannot fail the sync), the Nasdaq screener, Yahoo `quoteSummary` (`assetProfile`, with the cookie-and-crumb handshake that yfinance performs), and the Wikipedia index tables (`goquery`).
+- **Vendor clients.** They are ported from `fin`, plus OpenFIGI (new, D5): Massive reference tickers and ticker details (SIC), OpenFIGI mapping, Alpaca assets (raw JSON, so an exchange that is new to the vendor cannot fail the sync), the Nasdaq screener, Yahoo `quoteSummary` (`assetProfile`, with the cookie-and-crumb handshake that yfinance performs), and the Wikipedia index tables (`goquery`).
   - *Where they live:* under `refdata/vendors/`, separate from `contrib/massive/api`, so the sync does not depend on a plugin package.
 - **Schedule.** Daily at `sql.sync.time` (America/New_York, default `01:30`). It also runs at startup when the last successful `sync_run` is older than 24 h. A run takes about 30 minutes, most of it Yahoo, and finishes well before the 03:00 overnight backfill and the 04:00 premarket.
 - **Phases and transactions:**
@@ -189,6 +204,7 @@ sql:
     massive_api_key: ...
     alpaca_api_key: ...
     alpaca_api_secret: ...
+    openfigi_api_key: ...   # optional; raises OpenFIGI's rate limit
 ```
 
 - **No `mode` key.** Master or reader follows `replication.master_host` (`IsReplica()`), so the two settings cannot disagree.
@@ -251,7 +267,8 @@ This replaces the current stitched setup, and corrects the shared-table, branch-
 - **[Porting the sync to Go loses `fin sync`'s verified behaviour]** → Parity test: restore the pre-cut-over dump twice. Run `fin sync` on one copy, still in the old layout. Migrate the other copy and run the Go sync on it. Then require identical universes and classifications before `fin sync` is removed.
 - **[The universe is frozen from the cut-over until the Go sync ships]** → Accepted, to keep the cut-over to one weekend. At the cut-over `fin sync` is disabled: it targets the old tables, and the grants would reject its writes anyway. While the universe is frozen, delisted tickers stream nothing and cost nothing, and new listings are missed until the first Go sync, whose additions are backfilled from `query_start`. If the gap grows past about two weeks, the user decides whether to add tickers by hand through a `tool refdata` command.
 - **[The cut-over misses a reader of the old tables]** → Every marketstore reader is listed in Context, including the backfill commands. A removed config key fails startup, so a forgotten `mkts.yml` key fails loudly, not silently.
-- **[FIGI coverage is incomplete, so identity falls back to tickers]** → `identity_unverified` is counted per run. Phase 1 measures the FIGI coverage of the current universe and reports it before the identity rules are switched on.
+- **[FIGI coverage is incomplete, so identity falls back to tickers]** → Measured (`notes.md`): Massive alone covers 88.97%, Massive then OpenFIGI 97.55%. The rest is decided by CIK, and only same-company cases stay unverified. `identity_unverified` and `figi_collision` are counted per run, so a drop in coverage is visible.
+- **[OpenFIGI is a new outside dependency, rate-limited, free]** → It is only consulted for Massive's gaps, and its failure degrades identity to the CIK rule for one run; it never fails the sync. An API key (`sql.sync.openfigi_api_key`) raises the limit from 25 requests per minute to 25 per 6 seconds.
 - **[A schema move breaks a running reader]** → The move runs with marketstore stopped and fa-techan stopped, on a weekend. Every reader is in this change's scope, and they switch together.
 - **[Ticker-keyed bars mix two securities after reuse]** → A non-goal here. Listing periods (D4) record when it happened, so a later change can split the series. Until then, `sync_run` counts reuse events so they are visible.
 - **[Python cannot write reference data any more, e.g. a manual fix in the admin]** → The intended effect. Fixes go through marketstore (a `tool refdata` command) so that the next sync does not undo them.
@@ -259,7 +276,7 @@ This replaces the current stitched setup, and corrects the shared-table, branch-
 
 ## Migration Plan
 
-1. **Measure:** FIGI/CIK coverage of taichi's universe from Massive (read-only).
+1. **Measure:** FIGI/CIK coverage of taichi's universe from Massive and OpenFIGI (read-only). Done: `notes.md`.
 2. **marketstore `refdata` baseline:**
    - `00001_adopt` and the reshaping migrations (D3, D4).
    - The `tool refdata migrate|status` command.

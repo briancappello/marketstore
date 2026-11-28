@@ -5,7 +5,7 @@ Gives every security a stable identity independent of its ticker, so that ticker
 ## ADDED Requirements
 
 ### Requirement: Securities have a stable identity
-Each security SHALL have a permanent id and SHALL record its composite FIGI and CIK when the vendor provides them. A security's id SHALL never change and SHALL never be reassigned to another security. Ids existing before this change SHALL be preserved.
+Each security SHALL have a permanent id and SHALL record its composite FIGI and CIK when a vendor provides them. A security's id SHALL never change and SHALL never be reassigned to another security. Ids existing before this change SHALL be preserved.
 
 #### Scenario: Existing ids survive the migration
 - **WHEN** taichi's database is migrated
@@ -27,12 +27,12 @@ A security's tickers SHALL be recorded as listings, each with a start (null when
 - **THEN** the database rejects it
 
 ### Requirement: Identity decides reuse, renames and returns
-When the sync sees a ticker, it SHALL identify the security by composite FIGI first:
+When the sync sees a ticker, it SHALL identify the security by its effective FIGI: Massive's composite FIGI, or else the composite FIGI that OpenFIGI maps the ticker to. An OpenFIGI lookup that returns several securities, fails or is throttled SHALL give no FIGI for that run, and SHALL NOT fail the sync.
 - A FIGI that matches a security means that security, even if it now trades under a different ticker. That is a rename: the old listing ends and a new one starts for the same security.
-- A FIGI that matches no security, for a ticker whose open listing belongs to a security without a FIGI, means that security. The FIGI SHALL be recorded.
+- A FIGI that matches no security, for a ticker whose open listing belongs to a security without a FIGI, means that security, and the FIGI SHALL be recorded. The exception is that both CIKs are known and differ; then it is a new security.
 - Any other FIGI that matches no security means a new security. If another security holds that ticker's open listing, that listing SHALL end first.
 
-A ticker without a usable FIGI SHALL match the security holding its open listing, whatever FIGI that security has, or else be a new security. The run SHALL count it as identity-unverified. A FIGI is not usable when Massive gives none, or when Massive gives the same FIGI to more than one ticker in the same response.
+A ticker without a usable FIGI SHALL be decided by CIK. It is a new security when the security holding its open listing has a known CIK that differs from the vendor's CIK for the ticker; that listing SHALL end first. Otherwise it SHALL match the security holding its open listing, whatever FIGI that security has, or else be a new security, and the run SHALL count it as identity-unverified. A FIGI is not usable when neither Massive nor OpenFIGI gives one, or when the same FIGI is effective for more than one ticker in the same run.
 
 Delisting and deactivation SHALL be decided per security, after every ticker is identified.
 
@@ -48,13 +48,25 @@ Delisting and deactivation SHALL be decided per security, after every ticker is 
 - **WHEN** security A holds an open listing for `FB`, and Massive lists A's FIGI under `META`
 - **THEN** A's `FB` listing ends and A gets an open `META` listing, A is not delisted, and A's first-listed date is unchanged
 
+#### Scenario: FIGI from OpenFIGI
+- **WHEN** Massive lists `ACGL` with no FIGI, OpenFIGI maps `ACGL` to `BBG000HXNN20`, and the security holding `ACGL`'s open listing has no FIGI
+- **THEN** that security's FIGI becomes `BBG000HXNN20`, and no new security is created
+
 #### Scenario: A FIGI missing for a day
-- **WHEN** security A (FIGI `F1`) holds an open listing for `XYZ`, and Massive lists `XYZ` with no FIGI
+- **WHEN** security A (FIGI `F1`, CIK `C1`) holds an open listing for `XYZ`, and Massive lists `XYZ` with no FIGI and CIK `C1`, and OpenFIGI has no answer
 - **THEN** `XYZ` stays A's listing, no new security is created, and the run counts one identity-unverified ticker
 
+#### Scenario: A recycled ticker without a FIGI
+- **WHEN** security A (CIK `C1`) holds an open listing for `XYZ`, and Massive lists `XYZ` with no FIGI and CIK `C2`, and OpenFIGI has no answer
+- **THEN** A's `XYZ` listing ends, and a new security B with CIK `C2` gets an open `XYZ` listing
+
+#### Scenario: OpenFIGI is down
+- **WHEN** every OpenFIGI request fails during a sync
+- **THEN** the sync completes, the tickers without a Massive FIGI are decided by CIK, and the run counts them as identity-unverified unless their CIK changed
+
 #### Scenario: A FIGI collision
-- **WHEN** Massive returns `ABC` and `ABCW` with the same composite FIGI
-- **THEN** each is matched by ticker only, no rename happens, and the run counts both as collisions
+- **WHEN** `ABC` and `ABCW` have the same effective FIGI in one run
+- **THEN** each is decided by CIK, no rename happens, and the run counts both as collisions
 
 ### Requirement: The universe
 The universe SHALL be the open-listed tickers of securities marked in the universe. marketstore SHALL ingest exactly the universe, and the universe SHALL be readable by every role with access to `market`.

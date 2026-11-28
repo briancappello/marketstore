@@ -17,7 +17,7 @@ Rewriting `fin sync` (2026-11-28) made all of this visible. This change fixes th
 
   References run one way only: `web` → `fin` → `market`.
 - **marketstore owns the reference data.** That means securities, their ticker history, exchanges and markets, sectors, industries and classifications, index memberships, vendor coverage, broker tradability and an audit of sync runs. marketstore migrates the `market` schema itself, with SQL migrations embedded in the binary and applied on the master only.
-- **Securities get a stable identity.** A security is identified by its composite FIGI (and CIK where there is one). The ticker becomes a listing with a validity period, so a reused ticker produces a new security and never revives an old one.
+- **Securities get a stable identity.** A security is identified by its composite FIGI: Massive's, or OpenFIGI's where Massive has none. Where neither has one, a changed CIK still marks a reused ticker. The ticker becomes a listing with a validity period, so a reused ticker produces a new security and never revives an old one.
 - **The symbol sync moves into marketstore, in Go.** It covers the universe (Massive ∩ tradable on Alpaca), delisting and deactivation, classification (Yahoo scheme, with SIC and Nasdaq-industry inference) and index memberships. It runs daily before premarket, and the master swaps its in-process universe afterwards, with no restart.
 - **The percentage delisting cap is replaced** by a check on the vendor responses themselves: abort when a vendor list is far smaller than the current universe.
 - **Postgres becomes a first-class marketstore dependency.** One core `sql:` configuration and a `refdata` package give typed access to plugins.
@@ -54,13 +54,13 @@ Rewriting `fin sync` (2026-11-28) made all of this visible. This change fixes th
 ## Impact
 
 - **marketstore:**
-  - A new core `refdata/` package with embedded migrations and the Go sync (Massive, Alpaca, Yahoo, Wikipedia and Nasdaq screener clients).
+  - A new core `refdata/` package with embedded migrations and the Go sync (Massive, OpenFIGI, Alpaca, Yahoo, Wikipedia and Nasdaq screener clients). OpenFIGI is a new vendor: free, with an optional API key.
   - `contrib/massive` (universe, coverage), its backfill commands (`backfill/flatfiles/cmd`, `backfill/rest/cmd`) and the `marketstore-watchlists` plugin (sector and industry mappings) switch to `refdata`.
   - `utils` gains the `sql:` config; `internal/di` wires it. Plugins get the instance from the public `refdata.Default()`, because `marketstore-watchlists` is a separate module and cannot import `internal/`.
   - `refdata/bootstrap.sql`: roles, schema ownership and table ownership, run once as the superuser.
   - New dependency: a Postgres driver in core (`pgx`, already used by `contrib/massive`).
 - **Config (BREAKING):** taichi's and p1's `mkts.yml` lose the SQL keys and gain `sql:`. Replica docs (`docs/replication/replica-postgres.md`) are updated for `market_reader`. fa-techan's `.env` is unchanged, because it keeps the `fa_techan` role.
-- **Data:** existing tables move into `market` with `ALTER TABLE ... SET SCHEMA`. Ids are preserved, because backfill coverage is keyed by them. Ticker reuse needs a one-off backfill of FIGI/CIK from Massive.
+- **Data:** existing tables move into `market` with `ALTER TABLE ... SET SCHEMA`. Ids are preserved, because backfill coverage is keyed by them. FIGI and CIK are filled in for existing securities by the first Go sync, from Massive and OpenFIGI.
 - **Universe frozen between cut-over and the Go sync.** After the cut-over, `fin sync` cannot write `market`, and the Go sync ships later. Until then the universe does not change: new listings are not ingested, and delisted tickers stream nothing.
 - **`fin` repository:** the models are split by schema, `user` moves in, a read-only `market` mapping is added, `fin` gets its own alembic environment, junk models and their tables are deleted, and `fin sync` is disabled at the cut-over and removed after the Go sync.
 - **`fa-techan` repository:** auth tables move to `web` referencing `fin.user`, `fa-techan` gets its own alembic environment that upgrades `fin` first, and the admin views for market tables become read-only.
