@@ -363,3 +363,19 @@ The migration takes about 3.3 s. The cut-over's downtime is stopping and startin
 - All under `-race`.
 
 **Live check:** 100 random symbols from fin's checkpoint on taichi (6,393 answers from today). 98 agree on status, sector and industry. The 2 others (ATHS, PFXNZ) are `not_found` in Go and `unclassified` in yfinance, both without a sector, so classification treats them the same (no Yahoo answer, then SIC, then Nasdaq).
+
+## 6.4 Classification (2026-11-28)
+
+Port of fin's `fin/classification.py` and `classify_equities`:
+- **`refsync.Classify`** (pure): Yahoo's answer first. A failed fetch keeps an existing Yahoo classification. Otherwise the sector is inferred from the SIC code, then the Nasdaq screener industry, through modal maps learned from this run's Yahoo answers (support ≥ 3, share ≥ 0.6, ties to the alphabetically first). Inferred rows get no industry. Sources are `yahoo`, `inferred_sic` and `inferred_nasdaq`.
+- **`refsync.Apply`** (one transaction):
+  - Creates missing sectors and industries, and attaches each Yahoo industry to Yahoo's sector.
+  - Upserts `market.classification`, keeping a stored SIC code.
+  - Clears pre-Yahoo classifications (`source IS NULL`) of securities outside the universe (fin's `superseded`).
+  - Deletes unused industries, then unused sectors.
+  - **Difference from fin:** a row is written only when it changes, so `classified_at` means "last changed" (fin rewrote it on every run). A rerun reports 0 changes.
+- **`refsync.ClassifyUniverse`:** reads the universe's equities, asks Yahoo through the cache (6.3), and skips the phase with `ErrClassificationSkipped`, writing nothing, when the share of failed lookups exceeds `MaxYahooFailures`. It asks Massive for SIC codes only for equities without a stored one.
+- **Tests:** fin's three classification tests ported, plus `Apply` against Postgres (scheme replacement, superseded clear, unused-row removal, Yahoo rows surviving delisting, an idempotent rerun), the whole phase, and a Yahoo outage. All under `-race`.
+  - The first failures were in the fixture: rows seeded with explicit ids left the sequences at 1.
+  - Mutation checks: removing the superseded clear, the change detection, or the keep-on-failure rule each fails a test.
+- Parity with fin's results on real data is part of 6.7.
