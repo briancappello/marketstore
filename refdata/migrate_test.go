@@ -116,6 +116,7 @@ func TestEmbeddedHistoryIsValid(t *testing.T) {
 	dsn := refdatatest.NewDatabase(t)
 	db := refdatatest.Open(t, dsn)
 	ctx := context.Background()
+	roles(t, db)
 	_, err := refdata.Migrate(ctx, db)
 	require.NoError(t, err)
 	versions, err := refdata.Status(ctx, db)

@@ -49,20 +49,23 @@ type Version struct {
 // applied. It holds a Postgres advisory lock while it runs, so concurrent
 // callers apply each version once.
 func Migrate(ctx context.Context, db *sql.DB) ([]int64, error) {
-	return migrate(ctx, db, Migrations())
+	return migrate(ctx, db, Migrations(), adoptMigration())
 }
 
 // Status lists every known migration and whether db has applied it. It never
 // changes the database.
 func Status(ctx context.Context, db *sql.DB) ([]Version, error) {
-	return status(ctx, db, Migrations())
+	return status(ctx, db, Migrations(), adoptMigration())
 }
 
-func migrate(ctx context.Context, db *sql.DB, fsys fs.FS) ([]int64, error) {
+func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, gos ...*goose.Migration) ([]int64, error) {
 	if err := ensureSchema(ctx, db); err != nil {
 		return nil, err
 	}
-	p, err := newProvider(db, fsys)
+	if err := checkOwner(ctx, db); err != nil {
+		return nil, err
+	}
+	p, err := newProvider(db, fsys, gos...)
 	if errors.Is(err, goose.ErrNoMigrations) {
 		return nil, nil
 	}
@@ -80,8 +83,8 @@ func migrate(ctx context.Context, db *sql.DB, fsys fs.FS) ([]int64, error) {
 	return applied, nil
 }
 
-func status(ctx context.Context, db *sql.DB, fsys fs.FS) ([]Version, error) {
-	p, err := newProvider(db, fsys)
+func status(ctx context.Context, db *sql.DB, fsys fs.FS, gos ...*goose.Migration) ([]Version, error) {
+	p, err := newProvider(db, fsys, gos...)
 	if errors.Is(err, goose.ErrNoMigrations) {
 		return nil, nil
 	}
@@ -116,7 +119,7 @@ func status(ctx context.Context, db *sql.DB, fsys fs.FS) ([]Version, error) {
 	return versions, nil
 }
 
-func newProvider(db *sql.DB, fsys fs.FS) (*goose.Provider, error) {
+func newProvider(db *sql.DB, fsys fs.FS, gos ...*goose.Migration) (*goose.Provider, error) {
 	locker, err := lock.NewPostgresSessionLocker()
 	if err != nil {
 		return nil, fmt.Errorf("migration lock: %w", err)
@@ -126,7 +129,26 @@ func newProvider(db *sql.DB, fsys fs.FS) (*goose.Provider, error) {
 		goose.WithSessionLocker(locker),
 		goose.WithDisableGlobalRegistry(true),
 		goose.WithLogger(goose.NopLogger()),
+		goose.WithGoMigrations(gos...),
 	)
+}
+
+// checkOwner refuses to migrate as any role but the schema's owner. Tables a
+// migration creates belong to the role that runs it, and the default
+// privileges (00001_adopt) cover only the owner's tables: a superuser run
+// would leave tables that marketstore cannot alter and readers cannot see.
+func checkOwner(ctx context.Context, db *sql.DB) error {
+	var owner, current string
+	err := db.QueryRowContext(ctx,
+		"SELECT pg_get_userbyid(nspowner), current_user FROM pg_namespace WHERE nspname = $1", Schema).
+		Scan(&owner, &current)
+	if err != nil {
+		return fmt.Errorf("look up the owner of schema %s: %w", Schema, err)
+	}
+	if owner != current {
+		return fmt.Errorf("migrate schema %s as its owner %s, not as %s", Schema, owner, current)
+	}
+	return nil
 }
 
 // ensureSchema creates the schema if it is missing. The existence check comes

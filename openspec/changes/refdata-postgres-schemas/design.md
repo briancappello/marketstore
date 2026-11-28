@@ -79,11 +79,14 @@ If a role does not exist, the migration fails with Postgres's own error, which n
 
 ### D3. Baseline that adopts existing tables
 
-Migration `00001_adopt` creates schema `market` if it does not exist (the bootstrap normally has). Then, per table in the D4 inventory:
-- **If the table exists in `public`** (taichi, p1): `ALTER TABLE public.<t> SET SCHEMA market`.
-- **Otherwise** (a fresh database): it creates the table.
+Migration `00001_adopt` creates schema `market` if it does not exist (the bootstrap normally has). Then, for the D4 inventory's 18 reference tables, it is all or nothing:
+- **All 18 exist in `public`** (taichi, p1): `ALTER TABLE public.<t> SET SCHEMA market` for each.
+- **None exists** (a fresh database): it creates them, from `refdata/adopt/fresh.sql`.
+- **Only some exist:** it fails, naming the present and the missing tables. No `fin` revision produces that state, so guessing would be wrong.
 
-Plain goose SQL cannot branch, so the per-table choice is a `DO $$ ... $$` block that checks `to_regclass('public.<t>')`. The `CREATE TABLE` statements copy the schema of `fin`'s last alembic revision. Task 1.2's `pg_dump` comparison catches drift between that and taichi's actual tables. `00001_adopt` ends with the grants (D1).
+It is a goose **Go** migration (`refdata/adopt.go`), because plain goose SQL cannot branch, and wrapping 400 lines of DDL in `EXECUTE` strings inside a `DO` block would be unreadable. `fresh.sql` is taichi's schema of those tables (`pg_dump -s`), with `public.` replaced by `market.`. That schema was verified identical to what `fin`'s alembic history creates (`notes.md`, 1.3). `00001_adopt` ends with the grants (D1).
+
+The runner refuses to migrate as any role but the schema's owner. A migration's tables belong to the role that runs it, and the default privileges cover only the owner's tables. A superuser run would leave tables that `marketstore` cannot alter and readers cannot see.
 
 Ids and sequences move with the tables. Later migrations (D4) reshape `market` identically on both paths.
 

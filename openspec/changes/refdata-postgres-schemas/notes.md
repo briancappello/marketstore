@@ -70,3 +70,16 @@ The 1,325 universe tickers without a Massive FIGI were looked up in OpenFIGI's m
   - Rows are unchanged.
 - **Dependencies checked first:** every `public` sequence is owned by a column, so it moves with its table. The one custom type, the `freq` enum, is used only by `stats` (junk, dropped by `fin`).
 - **Mutation check:** `TestMigrateAsTheOwnerAfterBootstrap` fails with `permission denied for database` when the runner issues `CREATE SCHEMA IF NOT EXISTS` unconditionally, and passes with the existence check.
+
+## 1.3 `00001_adopt` (2026-11-28)
+
+- **No drift.** taichi's 18 reference tables (`pg_dump -s`) are byte-identical to the ones `fin`'s alembic history creates on an empty database (`db upgrade heads`, 6 revisions). So `refdata/adopt/fresh.sql`, generated from taichi's schema, is also `fin`'s last revision.
+- **Verified with the CLI as `marketstore`,** after `bootstrap.sql`, on an empty database and on a copy of taichi's dump:
+  - Their `pg_dump -s -n market` outputs, grants included, are identical: 1,246 lines each.
+  - On the copy, row counts and max ids are unchanged: asset 12,994/12,994, equity 6,960, etf 6,016, sector 11, industry 145, asset_data_vendor 12,994, equity_index 669, exchange 6. The universe is 12,016.
+  - The 17 Python tables stay in `public`.
+- **D3 was tightened during implementation:**
+  - It is all or nothing instead of per table: a partial set is refused, naming the present and the missing tables.
+  - It is a Go migration, so that it can branch.
+  - The runner refuses to migrate as a role other than the schema's owner.
+- **Gotcha:** `OWNED BY market.market.id` (schema `market`, table `market`). Rewriting the schema qualifier must not touch the table name; the test fixture's first try did.
