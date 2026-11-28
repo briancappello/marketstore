@@ -40,9 +40,14 @@ func TestBootstrapIsIdempotentAndHandsOverTheReferenceTables(t *testing.T) {
 	dsn := refdatatest.NewDatabase(t)
 	db := refdatatest.Open(t, dsn)
 	legacyTables(t, db)
+	// A role that exists without LOGIN (as refdatatest.EnsureRole creates
+	// them) gets it.
+	refdatatest.EnsureRole(t, db, refdata.ReaderRole)
+	_, err := db.Exec("ALTER ROLE " + refdata.ReaderRole + " NOLOGIN")
+	require.NoError(t, err)
 
 	for run := 1; run <= 2; run++ {
-		_, err := db.Exec(refdata.BootstrapSQL)
+		_, err = db.Exec(refdata.BootstrapSQL)
 		require.NoError(t, err, "run %d", run)
 	}
 

@@ -22,6 +22,8 @@ BEGIN
                 NULL;
             END;
         END IF;
+        -- Also for a role that existed without it.
+        EXECUTE format('ALTER ROLE %I LOGIN', r);
     END LOOP;
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO marketstore, market_reader', current_database());
 END
