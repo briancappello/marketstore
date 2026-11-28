@@ -333,3 +333,33 @@ The migration takes about 3.3 s. The cut-over's downtime is stopping and startin
 - **Delisting** is decided per security, after identity. Not on Massive, and its ticker not on Alpaca: the listing closes. On Alpaca only: deactivated, with the listing open.
 
 **Tests:** 17, covering every scenario of `specs/refdata/universe-sync` (the universe phase) and `specs/refdata/securities` (identity), plus the claimed-ticker and legacy-identity cases. Mutation checks: removing the claimed-ticker close fails `TestARenameOntoATickerAnotherSecurityHolds`, and disabling the truncation check fails `TestATruncatedListChangesNothing`.
+
+## 6.3 Yahoo client and cache (2026-11-28)
+
+**The protocol, probed live:**
+- **Handshake:** `GET fc.yahoo.com` (a 404 that sets the cookie), then `GET query1…/v1/test/getcrumb`, then `quoteSummary/{SYM}?modules=assetProfile&crumb=…`.
+- **Answers:**
+  - 200 with `assetProfile.sector`: found.
+  - 200 without a sector (SPY): unclassified.
+  - 404 `Not Found`: not found.
+  - 401 `Invalid Crumb`: renew the crumb.
+- **curl's TLS fingerprint is throttled at once** (`429 Too Many Requests` on getcrumb). That is why yfinance uses `curl_cffi`. **Go's `net/http` is not throttled**, from p1 or taichi.
+
+**`vendors.Yahoo`:**
+- A shared pacer: 250 ms between requests, across all workers.
+- A shared cooldown after 429 or 5xx, doubling.
+- One crumb renewal for all workers after a 401.
+- `Profile` never fails: exhausted retries give `failed`. `Profiles` runs the workers.
+- `YahooSymbol` writes share classes with a dash, as Yahoo does (BRK.B is BRK-B).
+
+**`refsync.FetchProfiles` and `YahooCache`** (`market.yahoo_profile_cache`):
+- Answers younger than 20 h are reused; failures are stored but never reused.
+- Every answer is stored as it arrives, so an interrupted run resumes.
+- Failed lookups get one more pass after a pause.
+
+**Tests:**
+- Recorded responses: found, unclassified, not found, failed, the share-class dash, throttling then success, and a crumb expiry renewed at most once for four workers.
+- The cache, against Postgres: a rerun an hour later asks only for the new symbol, everything is stale after 21 h, and failures are asked again.
+- All under `-race`.
+
+**Live check:** 100 random symbols from fin's checkpoint on taichi (6,393 answers from today). 98 agree on status, sector and industry. The 2 others (ATHS, PFXNZ) are `not_found` in Go and `unclassified` in yfinance, both without a sector, so classification treats them the same (no Yahoo answer, then SIC, then Nasdaq).
