@@ -16,6 +16,7 @@ import (
 	"github.com/alpacahq/marketstore/v4/corpaction"
 	"github.com/alpacahq/marketstore/v4/executor"
 	"github.com/alpacahq/marketstore/v4/internal/di"
+	"github.com/alpacahq/marketstore/v4/refdata"
 	"github.com/alpacahq/marketstore/v4/utils"
 	"github.com/alpacahq/marketstore/v4/utils/io"
 )
@@ -204,4 +205,31 @@ func TestSplitSyncLoopSchedule(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("loop did not stop on shutdown")
 	}
+}
+
+func TestSyncSplitsCoversASymbolTheUniverseAdded(t *testing.T) {
+	// specs/massive/split-ingestion: a ticker added to the universe after the
+	// last split sync is covered by the next one, without a restart.
+	dir := startSplitInstance(t)
+	stubSplits(t, func() ([]api.Split, error) {
+		return []api.Split{
+			{Ticker: "NVDA", ExecutionDate: "2024-06-10", SplitFrom: 1, SplitTo: 10, AdjustmentType: "forward_split"},
+			{Ticker: "NEWCO", ExecutionDate: "2026-11-02", SplitFrom: 1, SplitTo: 2, AdjustmentType: "forward_split"},
+		}, nil
+	})
+	mf := testFetcher(nil, "NVDA")
+	mf.config.Symbols = []string{"NVDA"}
+
+	res, err := mf.syncSplits(nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.written, "NEWCO is not tracked yet")
+
+	mf.applyUniverseDelta(refdata.UniverseDelta{Added: []refdata.Security{{ID: 9, Ticker: "NEWCO", Kind: "equity"}}})
+
+	res, err = mf.syncSplits(nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.written)
+	newco, err := corpaction.Load(dir, "NEWCO", corpaction.Splits)
+	require.NoError(t, err)
+	assert.Len(t, newco, 1)
 }

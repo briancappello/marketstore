@@ -187,3 +187,7 @@ These two land together, because they share the helpers that were removed.
   - A removal alone requests no backfill.
   - End to end: a listing inserted in Postgres, then `Refresh`, reaches the fetcher's tickers.
   - Everything passes with `-race`. The races seen on the first try were in the test fixture, not the plugin.
+
+## 3.3 Split ingestion follows the universe (2026-11-28)
+
+`trackedSymbols` reads the locked snapshot (3.2), so each split sync covers the universe of that moment. The test `TestSyncSplitsCoversASymbolTheUniverseAdded` checks the spec scenario: NEWCO's split is not written while NEWCO is outside the universe, and after a delta adds it the next sync writes it, with no restart.
