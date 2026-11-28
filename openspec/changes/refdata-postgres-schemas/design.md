@@ -98,20 +98,20 @@ On the Python side, `fin`'s existing six revisions are replaced by a new baselin
   - *Why:* joined inheritance across a schema boundary makes every reader join four tables for one row.
   - `first_listed` is the former `asset.listed`. It is the backfill start that `SymbolInfo.ListingDate` carries today, and a rename does not change it.
   - `in_universe` is the former `is_active`.
-- **`security_listing`.** Fields: `security_id`, `ticker`, `exchange_id`, `valid_from`, `valid_to`. Two partial unique indexes:
+- **`security_listing`.** Fields: `security_id`, `ticker`, `valid_from`, `valid_to`; the period is half-open, `[valid_from, valid_to)`. The listing has no exchange of its own: `security.market_id` already names it (through `market.exchange_id`), and a second copy could disagree. Exchange history is not tracked. Two partial unique indexes:
   - On `ticker WHERE valid_to IS NULL`: at most one security holds a ticker at a time.
   - On `security_id WHERE valid_to IS NULL`: a security has at most one open ticker. A composite FIGI identifies one share class on one exchange, so this holds for the vendor data, and it makes a rename unambiguous.
 
   An adopted `asset` row becomes one listing: `valid_from = listed` (null when unknown), and `valid_to = delisted`.
   - **Delisting** closes the listing.
   - **A ticker rename** closes one listing and opens another for the same security.
-- **The universe** is the open listings of securities with `in_universe`: what marketstore ingests. `in_universe = false` is the reversible "deactivated" state.
-- **`classification`.** Fields: `security_id` (PK), `sector_id`, `industry_id`, `source` (yahoo, inferred_sic, inferred_nasdaq), `sic_code`, `classified_at`. It is filled from `equity` and `adr`, which both carry sector and industry today. Plus `sector` and `industry`.
+- **The universe** is the open listings of securities with `in_universe`: what marketstore ingests. `in_universe = false` is the reversible "deactivated" state. The view `market.universe` (`security_id`, `ticker`, `first_listed`, `kind`) is its one definition, and every reader uses it.
+- **`classification`.** Fields: `security_id` (PK), `sector_id`, `industry_id`, `source` (yahoo, inferred_sic, inferred_nasdaq; null for an unclassified security with a SIC code), `sic_code`, `classified_at`. It is filled from `equity` and `adr`, which both carry sector and industry today. `fin` wrote the inferred sources as `sic` and `nasdaq-industry`, and the migration maps them. Plus `sector` and `industry`.
 - **`yahoo_profile_cache`.** Fields: `symbol`, `fetched_at`, `status`, `sector`, `industry`. It replaces `~/.fin/yahoo-info.jsonl`, so a resumed or repeated run reuses answers, and the cache lives with the data.
 - **`index`, `index_membership`.** `index_membership` is the former `equity_index`, with these fields: `index_id`, `security_id`, `valid_from`, `valid_to`. Adopted rows get `valid_from` = the migration date, because earlier history is unknown. `index` is a non-reserved keyword in Postgres and works unquoted as a table name, as it does today.
 - **`security_vendor_coverage`.** This is the renamed `asset_data_vendor`, unchanged in content.
 - **`broker_tradability`.** This is today's `asset_broker`.
-- **`sync_run`.** Fields: `started_at`, `finished_at`, `dry_run`, vendor list sizes, counts per action, `error`.
+- **`sync_run`.** Fields: `started_at`, `finished_at`, `vendor_sizes` and `counts` (jsonb), `error`. A dry run writes no row (D6), so there is no `dry_run` column.
 - **Kept:** `exchange`, `market`, `country`, `currency`, `data_vendor`, `index_data_vendor`, `broker`.
 
 **Table inventory.** Every table in `public` today has one fate:

@@ -83,3 +83,29 @@ The 1,325 universe tickers without a Massive FIGI were looked up in OpenFIGI's m
   - It is a Go migration, so that it can branch.
   - The runner refuses to migrate as a role other than the schema's owner.
 - **Gotcha:** `OWNED BY market.market.id` (schema `market`, table `market`). Rewriting the schema qualifier must not touch the table name; the test fixture's first try did.
+
+## 1.4 Reshaping migrations (2026-11-28)
+
+`00002_security`, `00003_coverage_tradability`, `00004_sync_tables`.
+
+**On a copy of taichi's dump,** after bootstrap and migrate as `marketstore`, the before and after extracts are identical:
+
+| Extract | Rows |
+|---|---|
+| the universe (id, ticker, `listed`/`first_listed`) | 12,016 |
+| every security (id, `first_listed`, ticker, `delisted`/listing `valid_to`) | 12,994 |
+| every classification (sector, industry, source, SIC; `sic` → `inferred_sic`, `nasdaq-industry` → `inferred_nasdaq`) | 6,328 |
+
+The empty database and the copy still produce identical `pg_dump -s -n market` output: 1,335 lines.
+
+**Data facts that shaped it:**
+- `asset.type` is Equity, ETF, ADR or Bond; every asset is in exactly one subtype table.
+- `etf` and `bond` hold only an id. The 13 ADRs are unclassified.
+- 10 equities have a SIC code but no source, so `classification.source` is nullable.
+- `watchlist_asset.asset_id` (`fin`) references `asset`. Renaming `asset` to `security` keeps the key, because foreign keys bind to the table, not its name.
+
+**Refined in D4 during implementation:**
+- `security_listing` has no `exchange_id`: `security.market_id` already names the exchange.
+- The view `market.universe` is the one definition of the universe.
+- `sync_run` has no `dry_run` column, because a dry run writes no row.
+- The source names are mapped as above.
