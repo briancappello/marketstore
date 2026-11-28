@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -564,7 +565,8 @@ func initWriter() (*executor.InstanceMetadata, *massiveconfig.FetcherConfig) {
 // and parses its config section into a FetcherConfig.
 func findMassiveBgWorkerConfig(config *utils.MktsConfig) *massiveconfig.FetcherConfig {
 	for _, bg := range config.BgWorkers {
-		if bg.Module == "massive.so" {
+		// By file name: the module may be configured as a path.
+		if strings.TrimSuffix(filepath.Base(bg.Module), ".so") == "massive" {
 			// Marshal the config map to JSON, then unmarshal to FetcherConfig.
 			data, err := json.Marshal(normalizeMapKeys(bg.Config))
 			if err != nil {

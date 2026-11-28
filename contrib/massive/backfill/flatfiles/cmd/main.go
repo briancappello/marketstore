@@ -9,6 +9,7 @@ import (
 	_ "net/http/pprof" // Register pprof handlers on default mux.
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -238,6 +239,10 @@ func main() {
 
 	// Apply config defaults for flags not explicitly set.
 	applyConfigDefaults(massiveConfig)
+	if massiveConfig == nil {
+		log.Error("[flatfiles] no massive bgworker (module massive.so) in %s: it holds the S3 credentials", configFilePath)
+		os.Exit(1)
+	}
 
 	// Resolve S3 credentials.
 	s3AccessKey := resolveEnv(massiveConfig.S3AccessKey, "MASSIVE_S3_ACCESS_KEY")
@@ -774,7 +779,8 @@ func initWriter() (*executor.InstanceMetadata, *massiveconfig.FetcherConfig) {
 // and parses its config section into a FetcherConfig.
 func findMassiveBgWorkerConfig(config *utils.MktsConfig) *massiveconfig.FetcherConfig {
 	for _, bg := range config.BgWorkers {
-		if bg.Module == "massive.so" {
+		// By file name: the module may be configured as a path.
+		if strings.TrimSuffix(filepath.Base(bg.Module), ".so") == "massive" {
 			data, err := json.Marshal(normalizeMapKeys(bg.Config))
 			if err != nil {
 				log.Warn("[flatfiles] failed to marshal bgworker config: %v", err)
