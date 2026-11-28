@@ -13,7 +13,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/alpacahq/marketstore/v4/catalog"
-	"github.com/alpacahq/marketstore/v4/executor"
 	"github.com/alpacahq/marketstore/v4/proto"
 	"github.com/alpacahq/marketstore/v4/sqlparser"
 	"github.com/alpacahq/marketstore/v4/utils"
@@ -205,7 +204,9 @@ func (s GRPCService) Write(ctx context.Context, reqs *proto.MultiWriteRequest) (
 			appendResponse(&response, err)
 			continue
 		}
-		if err = executor.WriteCSM(csm, req.IsVariableLength); err != nil {
+		// The service's writer, not executor.WriteCSM: on a replica it is the
+		// ErrorWriter, which refuses writes (the HTTP path does the same).
+		if err = s.writer.WriteCSM(csm, req.IsVariableLength); err != nil {
 			appendResponse(&response, err)
 			continue
 		}
