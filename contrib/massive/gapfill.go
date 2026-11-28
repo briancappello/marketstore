@@ -193,8 +193,9 @@ func (mf *MassiveFetcher) fillOutage(o outage) {
 		parallelism = runtime.NumCPU()
 	}
 
-	symbols := make([]string, 0, len(mf.config.SymbolInfos))
-	for _, si := range mf.config.SymbolInfos {
+	infos := mf.symbolInfos()
+	symbols := make([]string, 0, len(infos))
+	for _, si := range infos {
 		if si.Symbol != "*" {
 			symbols = append(symbols, si.Symbol)
 		}
@@ -281,8 +282,9 @@ func (mf *MassiveFetcher) lastStreamedOnDisk() time.Time {
 	if len(tfs) == 0 {
 		return time.Time{}
 	}
-	configured := make(map[string]bool, len(mf.config.SymbolInfos))
-	for _, si := range mf.config.SymbolInfos {
+	infos := mf.symbolInfos()
+	configured := make(map[string]bool, len(infos))
+	for _, si := range infos {
 		configured[si.Symbol] = true
 	}
 	var latest time.Time

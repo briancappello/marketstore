@@ -6,6 +6,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/alpacahq/marketstore/v4/utils/log"
 )
 
 // Security is one entry of the universe: what the master ingests.
@@ -159,4 +161,26 @@ func diffUniverse(before, now map[string]Security) UniverseDelta {
 	sort.Slice(d.Added, func(i, j int) bool { return d.Added[i].Ticker < d.Added[j].Ticker })
 	sort.Slice(d.Removed, func(i, j int) bool { return d.Removed[i].Ticker < d.Removed[j].Ticker })
 	return d
+}
+
+// RefreshEvery calls Refresh every interval until ctx ends, logging changes
+// and errors. The master runs it, so universe changes made outside the sync
+// (by hand, or by an older tool) still reach the subscribers.
+func (s *Store) RefreshEvery(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		delta, err := s.Refresh(ctx)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("[refdata] refresh the universe: %v", err)
+		case !delta.Empty():
+			log.Info("[refdata] universe changed: %d added, %d removed", len(delta.Added), len(delta.Removed))
+		}
+	}
 }

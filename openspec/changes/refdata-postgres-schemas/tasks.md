@@ -37,7 +37,7 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
 ## 3. Readers switch to `refdata` (marketstore, marketstore-watchlists)
 
 - [x] 3.1 `contrib/massive` takes its universe from `refdata.Default()` and records coverage through `Coverage`, replacing `FetchSymbolsFromDB` and `sync_queries`. `first_listed` fills `SymbolInfo.ListingDate`. Verify with the existing massive tests (adapted), plus a test that coverage reads and writes hit `market.security_vendor_coverage` for the right security id.
-- [ ] 3.2 Live universe (D9): on a delta, update the plugin's `SymbolInfos` and stream topics under a lock. If a connection is live, also call `AddTickers`/`RemoveTickers` and queue a backfill for added tickers. Verify with tests:
+- [x] 3.2 Live universe (D9): on a delta, update the plugin's `SymbolInfos` and stream topics under a lock. If a connection is live, also call `AddTickers`/`RemoveTickers` and queue a backfill for added tickers. Verify with tests:
   - With no connection, a delta changes the set that the next overnight backfill and the next connect use.
   - With a fake WebSocket server, an added ticker is subscribed without a reconnect and gets a backfill request.
   - A removed ticker is unsubscribed, and its buckets remain.

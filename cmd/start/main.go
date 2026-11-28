@@ -36,7 +36,9 @@ const (
 	configDesc            = "set the path for the marketstore YAML configuration file"
 
 	diskUsageMonitorInterval = 10 * time.Minute
-	runtimeMonitorInterval   = 30 * time.Second
+	// universeRefreshInterval is how often the master re-reads the universe.
+	universeRefreshInterval = 10 * time.Minute
+	runtimeMonitorInterval  = 30 * time.Second
 )
 
 var (
@@ -136,6 +138,11 @@ func executeStart(cmd *cobra.Command, _ []string) error {
 	}
 	if refdataStore != nil {
 		defer refdataStore.Close()
+		if !refdataStore.IsReplica() {
+			// Universe changes reach subscribers (the massive plugin) within
+			// this interval even when they are not made by the sync.
+			go refdataStore.RefreshEvery(globalCtx, universeRefreshInterval)
+		}
 	}
 	// Serve the replication log when this instance is a replication master.
 	c.StartReplicationServer()

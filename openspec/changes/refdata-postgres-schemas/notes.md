@@ -169,3 +169,21 @@ These two land together, because they share the helpers that were removed.
 - **Impact.** Every backfill run re-downloads and rewrites the last covered flat-file date for every symbol, for `1Min` as well as `1D`. It is idempotent, so it costs only bandwidth and time. Nothing is lost.
 - **This change did not cause it.** The old `sync_queries` read scanned through the same pgx path.
 - **Fix (needs a decision):** give coverage timestamps one meaning. For example, store the end of the covered session as an instant in both paths, or normalise to `America/New_York` dates when reading.
+
+## 3.2 Live universe (2026-11-28)
+
+- **The symbol lists** (`config.SymbolInfos` and `config.Symbols`) sit behind `symMu`. Every reader takes a snapshot: backfills, the gap fill, the flat-files and REST passes, and the split sync's tracked set.
+- **Static topics** subscribe the tickers current at each connect. `wsConnect` holds the read lock from reading the tickers until the connected client is registered as `liveClient`. `applyUniverseDelta` takes the write lock, so a change is either in the handshake's subscription or applied to that client. None falls in between.
+- **A delta:**
+  1. replaces the lists;
+  2. if connected, calls `AddTickers` and `RemoveTickers` on every static topic, with no reconnect;
+  3. if anything was added and `query_start` is set, submits a full backfill. That backfill is coverage-aware: covered symbols are skipped, and added ones get their history. With the 01:30 sync, the connection is down overnight, so the 03:00 backfill and the 03:58 connect use the new set.
+  
+  Removal never touches stored data: no path deletes buckets.
+- **Who calls `Refresh`:** `cmd/start` runs `store.RefreshEvery(10m)` on the master, which catches any change, including manual ones. The Go sync (section 6) will call `Refresh` directly after it commits.
+- **Tests** (`contrib/massive/universe_test.go`), run against a fake Massive WebSocket server:
+  - Without a connection, a delta changes the next connect's subscription (`subscribe AM.AAPL,AM.NEW`) and requests one full backfill.
+  - On a live connection, `subscribe AM.NEW` and `unsubscribe AM.OLD` arrive over the same single connection.
+  - A removal alone requests no backfill.
+  - End to end: a listing inserted in Postgres, then `Refresh`, reaches the fetcher's tickers.
+  - Everything passes with `-race`. The races seen on the first try were in the test fixture, not the plugin.

@@ -162,6 +162,15 @@ type MassiveFetcher struct {
 	// data (static symbols), which backfills each key's whole range.
 	coverage massiveconfig.Coverage
 
+	// symMu guards config.SymbolInfos and config.Symbols, which change when
+	// the universe does (applyUniverseDelta). Read them through symbolInfos.
+	symMu sync.RWMutex
+	// liveClient is the connected WebSocket client, nil while disconnected.
+	liveClient atomic.Pointer[ws.Client]
+	// staticTopics are the topics subscribed with the universe's tickers
+	// (not the dynamic tick topics).
+	staticTopics []ws.Topic
+
 	// subMgr is the ref-counted source of truth for dynamic tick
 	// subscriptions. Non-nil only when dynamic_ticks is enabled.
 	subMgr *subscription.Manager
@@ -345,6 +354,10 @@ func (mf *MassiveFetcher) Run() {
 	// is harmless - duplicate writes are idempotent.
 	mf.backfills.submit(startup)
 
+	// Follow the universe: the daily reference-data sync adds and removes
+	// symbols without a restart.
+	mf.followUniverse()
+
 	// Wait for context cancellation.
 	<-mf.ctx.Done()
 	log.Info("[massive] shutdown requested, waiting for goroutines to finish...")
@@ -384,6 +397,11 @@ func (mf *MassiveFetcher) startStreaming() {
 		log.Error("[massive] no valid ws_data_types to stream")
 		return
 	}
+	for _, st := range topics {
+		if st.dynamic == nil {
+			mf.staticTopics = append(mf.staticTopics, st.topic)
+		}
+	}
 
 	// Connect once, subscribing all static topics during the handshake.
 	client, err := mf.wsConnect(feed, topics)
@@ -415,10 +433,9 @@ func (mf *MassiveFetcher) buildStreamTopics() []streamTopic {
 		"quotes": handlers.MakeQuoteHandler(exMap),
 	}
 
-	tickers := mf.config.Symbols
-	if len(tickers) == 0 {
-		tickers = []string{"*"}
-	}
+	// Static topics subscribe the tickers current at each connect (wsConnect);
+	// this list is only the first connect's.
+	tickers := mf.streamTickers()
 
 	var topics []streamTopic
 	for dataType := range mf.wsDataTypes {
@@ -566,17 +583,26 @@ func (mf *MassiveFetcher) streamWithRestart(feed ws.Feed, topics []streamTopic, 
 // subscribe → confirmation). Dynamic tick topics are NOT subscribed here; they
 // connect empty and are driven at runtime by the control loop.
 func (mf *MassiveFetcher) wsConnect(feed ws.Feed, topics []streamTopic) (*ws.Client, error) {
+	// The universe can change while the socket is down (the 01:30 sync runs
+	// overnight). Holding the read lock from reading the tickers until the
+	// client is registered as live means a universe change is either in the
+	// tickers subscribed here, or applied to this client by applyUniverseDelta.
+	mf.symMu.RLock()
+	defer mf.symMu.RUnlock()
+	tickers := mf.streamTickersLocked()
+
 	client := ws.New(mf.config.APIKey, feed)
 	for _, st := range topics {
 		if st.dynamic != nil {
 			continue // dynamic ticks subscribe at runtime
 		}
-		client.Subscribe(st.topic, st.tickers...)
+		client.Subscribe(st.topic, tickers...)
 	}
 
 	if err := client.Connect(); err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
+	mf.liveClient.Store(client)
 	return client, nil
 }
 
@@ -606,6 +632,7 @@ func (mf *MassiveFetcher) connectAndStream(feed ws.Feed, topics []streamTopic, i
 // gap from the time the stream was down.
 func (mf *MassiveFetcher) stream(topics []streamTopic, client *ws.Client, isReconnect bool) error {
 	defer client.Close()
+	defer mf.liveClient.CompareAndSwap(client, nil)
 
 	router := newMessageRouter(topics)
 
@@ -1103,7 +1130,7 @@ func (mf *MassiveFetcher) runBackfill() error {
 
 	phase1.Wait()
 
-	for _, symInfo := range mf.config.SymbolInfos {
+	for _, symInfo := range mf.symbolInfos() {
 		// Check for cancellation between symbols.
 		select {
 		case <-mf.ctx.Done():
@@ -1231,9 +1258,10 @@ func (mf *MassiveFetcher) runFlatFileBackfill(
 		checkpoint = make(flatfiles.Checkpoint)
 	}
 
-	// Build symbol set from the current universe.
-	symbolSet := make(map[string]bool, len(mf.config.SymbolInfos))
-	for _, si := range mf.config.SymbolInfos {
+	// Build symbol set from the current universe, read once for this run.
+	symbolInfos := mf.symbolInfos()
+	symbolSet := make(map[string]bool, len(symbolInfos))
+	for _, si := range symbolInfos {
 		symbolSet[si.Symbol] = true
 	}
 
@@ -1282,7 +1310,7 @@ func (mf *MassiveFetcher) runFlatFileBackfill(
 		// coverage each symbol actually has, so a symbol added after a range
 		// was downloaded would otherwise never be backfilled for that range.
 		if cov != nil && cov.Tracks(key) {
-			flatfiles.RunSyncedBackfill(mf.ctx, s3Client, w, cov, mf.config.SymbolInfos,
+			flatfiles.RunSyncedBackfill(mf.ctx, s3Client, w, cov, symbolInfos,
 				key, ffType, configStart, endDate,
 				flatfiles.BackfillConfig{Parallelism: parallelism})
 			done[key] = true
@@ -1431,9 +1459,10 @@ func (mf *MassiveFetcher) restBackfillCurrentDay(
 		}
 
 		startTime := time.Now()
+		symbolInfos := mf.symbolInfos()
 		log.Info("[massive] REST current-day backfill %s: %s to %s (%d market days, %d symbols, parallelism=%d)",
 			key, restStart.Format(dateFormat), endDate.Format(dateFormat),
-			len(restDates), len(mf.config.SymbolInfos), parallelism)
+			len(restDates), len(symbolInfos), parallelism)
 
 		// Use the date range boundaries as the API time window.
 		// restStart is midnight UTC; end is the actual market close time.
@@ -1444,7 +1473,7 @@ func (mf *MassiveFetcher) restBackfillCurrentDay(
 		apiWP := worker.NewWorkerPool(mf.ctx, parallelism)
 		writerWP := worker.NewWorkerPool(mf.ctx, 1)
 
-		for _, symInfo := range mf.config.SymbolInfos {
+		for _, symInfo := range symbolInfos {
 			select {
 			case <-mf.ctx.Done():
 				apiWP.CloseAndWait()
@@ -1479,7 +1508,7 @@ func (mf *MassiveFetcher) restBackfillCurrentDay(
 		writerWP.CloseAndWait()
 
 		log.Info("[massive] REST current-day backfill %s complete: %d symbols in %s",
-			key, len(mf.config.SymbolInfos), time.Since(startTime).Round(time.Millisecond))
+			key, len(symbolInfos), time.Since(startTime).Round(time.Millisecond))
 	}
 }
 

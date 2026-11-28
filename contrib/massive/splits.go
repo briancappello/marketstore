@@ -131,14 +131,15 @@ func (mf *MassiveFetcher) syncSplits(client *http.Client) (splitSyncResult, erro
 func (mf *MassiveFetcher) trackedSymbols(dir *catalog.Directory) (map[string]struct{}, bool) {
 	tracked := map[string]struct{}{}
 	wildcard := false
-	for _, si := range mf.config.SymbolInfos {
+	infos, symbols := mf.symbolSnapshot()
+	for _, si := range infos {
 		if si.Symbol == "*" {
 			wildcard = true
 			continue
 		}
 		tracked[si.Symbol] = struct{}{}
 	}
-	for _, s := range mf.config.Symbols {
+	for _, s := range symbols {
 		if s == "*" {
 			wildcard = true
 		}

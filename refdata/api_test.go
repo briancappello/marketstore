@@ -167,3 +167,28 @@ func TestCoverageReadsAndExtendsTheWindow(t *testing.T) {
 	assert.ErrorIs(t, err, refdata.ErrNoCoverageColumns)
 	assert.ErrorContains(t, s.Coverage("nobody").ExtendNewest(ctx, 1, "1D", day(1)), `no data vendor "nobody"`)
 }
+
+func TestRefreshEveryDeliversChanges(t *testing.T) {
+	s, db := openStore(t)
+	security(t, db, 1, "equity", true)
+	require.NoError(t, listing(db, 1, "AAPL", nil))
+	_, err := s.Universe(context.Background()) // the first read records the universe
+	require.NoError(t, err)
+	changes, unsubscribe := s.SubscribeUniverse()
+	defer unsubscribe()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.RefreshEvery(ctx, 20*time.Millisecond); close(done) }()
+	security(t, db, 2, "equity", true)
+	require.NoError(t, listing(db, 2, "MSFT", nil))
+
+	select {
+	case d := <-changes:
+		assert.Equal(t, []string{"MSFT"}, tickers(d.Added))
+	case <-time.After(5 * time.Second):
+		t.Fatal("no delta")
+	}
+	cancel()
+	<-done
+}
