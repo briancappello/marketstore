@@ -36,14 +36,14 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
 
 ## 3. Readers switch to `refdata` (marketstore, marketstore-watchlists)
 
-- [ ] 3.1 `contrib/massive` takes its universe from `refdata.Default()` and records coverage through `Coverage`, replacing `FetchSymbolsFromDB` and `sync_queries`. `first_listed` fills `SymbolInfo.ListingDate`. Verify with the existing massive tests (adapted), plus a test that coverage reads and writes hit `market.security_vendor_coverage` for the right security id.
+- [x] 3.1 `contrib/massive` takes its universe from `refdata.Default()` and records coverage through `Coverage`, replacing `FetchSymbolsFromDB` and `sync_queries`. `first_listed` fills `SymbolInfo.ListingDate`. Verify with the existing massive tests (adapted), plus a test that coverage reads and writes hit `market.security_vendor_coverage` for the right security id.
 - [ ] 3.2 Live universe (D9): on a delta, update the plugin's `SymbolInfos` and stream topics under a lock. If a connection is live, also call `AddTickers`/`RemoveTickers` and queue a backfill for added tickers. Verify with tests:
   - With no connection, a delta changes the set that the next overnight backfill and the next connect use.
   - With a fake WebSocket server, an added ticker is subscribed without a reconnect and gets a backfill request.
   - A removed ticker is unsubscribed, and its buckets remain.
 - [ ] 3.3 Split ingestion covers the current universe (`specs/massive/split-ingestion`). Verify with a test: a ticker added after the last split sync is covered by the next one without a restart.
 - [ ] 3.4 The `marketstore-watchlists` sector and industry aggregates read `refdata.Default().Classifications()` instead of their own DSN and query, keeping the background reload and backoff. Verify with the plugin's tests, plus a check that the plugin still builds against the host (`make build` rebuilds `watchlist.so`). Update its README.
-- [ ] 3.5 Backfill commands (`backfill/flatfiles/cmd`, `backfill/rest/cmd`): open `refdata` from the `sql:` section of `mkts.yml`, check the schema version without migrating, and use `Universe()` and `Coverage`. Verify with their adapted tests, plus a run of each against a scratch database that reads the universe and writes coverage for the right security id.
+- [x] 3.5 Backfill commands (`backfill/flatfiles/cmd`, `backfill/rest/cmd`): open `refdata` from the `sql:` section of `mkts.yml`, check the schema version without migrating, and use `Universe()` and `Coverage`. Verify with their adapted tests, plus a run of each against a scratch database that reads the universe and writes coverage for the right security id.
 
 ## 4. Python side **[fin]**, **[fa-techan]**
 

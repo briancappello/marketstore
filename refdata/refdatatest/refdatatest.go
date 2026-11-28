@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+
+	"github.com/alpacahq/marketstore/v4/refdata"
 )
 
 // EnvDSN names the environment variable with the server to create test
@@ -105,4 +107,24 @@ func Open(t testing.TB, dsn string) *sql.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+// NewMigratedDatabase creates a test database at the latest market schema,
+// bootstrapped and migrated as the owner role, and returns the owner's DSN.
+// It needs a superuser EnvDSN: the bootstrap creates roles.
+func NewMigratedDatabase(t testing.TB) string {
+	t.Helper()
+	dsn := NewDatabase(t)
+	db := Open(t, dsn)
+	for _, r := range []string{refdata.OwnerRole, refdata.ReaderRole, refdata.AppRole} {
+		EnsureRole(t, db, r)
+	}
+	if _, err := db.Exec(refdata.BootstrapSQL); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	owner := AsRole(t, dsn, refdata.OwnerRole)
+	if _, err := refdata.Migrate(context.Background(), Open(t, owner)); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return owner
 }

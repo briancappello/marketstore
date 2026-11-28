@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/gobwas/glob"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/alpacahq/marketstore/v4/contrib/massive/api"
 	"github.com/alpacahq/marketstore/v4/contrib/massive/backfill"
@@ -278,19 +277,14 @@ func main() {
 
 	log.Info("[flatfiles] selected %d symbols", len(symbolSet))
 
-	// When symbols come from the DB, each carries its asset ID; combined with a
-	// SymbolsDSN + sync_queries this lets the CLI read/write asset_data_vendor
-	// coverage, so it fetches only outstanding dates and updates only the rows
-	// that actually changed -- exactly like the massive.go bgworker. Absent a
-	// DSN (static -symbols), pgPool stays nil and the backfill runs verbatim.
-	var pgPool *pgxpool.Pool
-	if massiveConfig != nil && massiveConfig.SymbolsDSN != "" {
-		pgPool, err = pgxpool.New(ctx, massiveConfig.SymbolsDSN)
-		if err != nil {
-			log.Error("[flatfiles] failed to connect to symbols DSN for sync: %v", err)
-			os.Exit(1)
-		}
-		defer pgPool.Close()
+	// With reference data (sql:), each universe symbol carries its security
+	// id, so the CLI reads and extends its coverage: it fetches only the
+	// outstanding dates and records only the windows that changed, exactly
+	// like the massive bgworker. Without it (static -symbols), cov stays nil
+	// and the backfill runs verbatim.
+	var cov massiveconfig.Coverage
+	if refStore != nil {
+		cov = refStore.Coverage(coverageVendor)
 	}
 
 	endDate, err := time.Parse(dateFormat, to)
@@ -351,13 +345,7 @@ func main() {
 		if ffType.Tick {
 			runTickBackfill(ctx, s3Client, w, symbolSet, key, ffType, configStart, endDate, parallelism, tickRes)
 		} else {
-			// syncQueries for this key drives coverage read/write; zero value
-			// (no entry) leaves runFlatFileBackfill in verbatim mode.
-			var syncQueries massiveconfig.SyncQuerySet
-			if massiveConfig != nil {
-				syncQueries = massiveConfig.SyncQueries[key]
-			}
-			runFlatFileBackfill(ctx, s3Client, w, symbolInfos, symbolSet, pgPool, syncQueries,
+			runFlatFileBackfill(ctx, s3Client, w, symbolInfos, symbolSet, cov,
 				key, ffType, configStart, endDate, parallelism)
 		}
 	}
@@ -371,26 +359,25 @@ func main() {
 // runFlatFileBackfill processes dates in [startDate, endDate] for a single data
 // type, downloading flat files from S3 and writing bars to MarketStore.
 //
-// When pgPool is non-nil and syncQueries is populated (i.e. symbols came from
-// the DB and carry asset IDs), it runs sync-aware: it reads each symbol's
-// confirmed coverage from asset_data_vendor, downloads only the outstanding
-// dates via BuildPlan, and writes coverage back only for symbols that changed.
-// Otherwise it falls back to the verbatim whole-range download.
+// When cov is non-nil and tracks this key (symbols came from the universe and
+// carry security ids), it runs sync-aware: it reads each symbol's confirmed
+// coverage, downloads only the outstanding dates via BuildPlan, and records
+// coverage only for symbols that changed. Otherwise it falls back to the
+// verbatim whole-range download.
 func runFlatFileBackfill(
 	ctx context.Context,
 	s3Client *flatfiles.S3Client,
 	w backfill.Writer,
 	symbolInfos []massiveconfig.SymbolInfo,
 	symbolSet map[string]bool,
-	pgPool *pgxpool.Pool,
-	syncQueries massiveconfig.SyncQuerySet,
-	timeframe string, // "1D", "1Min", or "1D-index"
+	cov massiveconfig.Coverage,
+	timeframe string, // "1D", "1Min", or "1D-index"; also the coverage key
 	ffType flatfiles.FlatFileType,
 	startDate, endDate time.Time,
 	parallelism int,
 ) {
-	if pgPool != nil && syncQueries.Read != "" {
-		flatfiles.RunSyncedBackfill(ctx, s3Client, w, pgPool, symbolInfos, syncQueries,
+	if cov != nil && cov.Tracks(timeframe) {
+		flatfiles.RunSyncedBackfill(ctx, s3Client, w, cov, symbolInfos,
 			timeframe, ffType, startDate, endDate, flatfiles.BackfillConfig{
 				Parallelism:      parallelism,
 				WriteConcurrency: writeConcurrency,
@@ -559,7 +546,7 @@ func applyConfigDefaults(cfg *massiveconfig.FetcherConfig) {
 	}
 
 	// Symbols from config (join as glob pattern).
-	if symbols == "" && cfg.SymbolsDSN == "" && len(cfg.Symbols) > 0 {
+	if symbols == "" && refStore == nil && len(cfg.Symbols) > 0 {
 		if len(cfg.Symbols) == 1 {
 			symbols = cfg.Symbols[0]
 		} else {
@@ -611,25 +598,17 @@ func normalizeSymbolPattern(pattern string) string {
 	return pattern
 }
 
-// resolveSymbolInfos resolves symbols from CLI flag, database, or config.
+// resolveSymbolInfos resolves symbols from CLI flag, the universe, or config.
 func resolveSymbolInfos(apiKey string, cfg *massiveconfig.FetcherConfig) []massiveconfig.SymbolInfo {
 	// Priority 1: CLI -symbols flag.
 	if symbols != "" {
 		return resolveSymbolsFromInput(apiKey, symbols)
 	}
 
-	// Priority 2: Database query.
-	if cfg != nil && cfg.SymbolsDSN != "" {
-		if cfg.SymbolsQuery == "" {
-			log.Error("[flatfiles] symbols_query is required when symbols_dsn is set")
-			os.Exit(1)
-		}
-		infos, err := massiveconfig.FetchSymbolsFromDB(cfg.SymbolsDSN, cfg.SymbolsQuery)
-		if err != nil {
-			log.Error("[flatfiles] failed to fetch symbols from database: %v", err)
-			os.Exit(1)
-		}
-		log.Info("[flatfiles] loaded %d symbols from database", len(infos))
+	// Priority 2: the universe, from the reference data.
+	if refStore != nil {
+		infos := universeSymbols()
+		log.Info("[flatfiles] loaded %d symbols from the universe", len(infos))
 		return infos
 	}
 
@@ -734,6 +713,7 @@ func loadConfigOnly() *massiveconfig.FetcherConfig {
 		log.Error("[flatfiles] failed to parse config: %v", err)
 		os.Exit(1)
 	}
+	openRefdata(config)
 
 	return findMassiveBgWorkerConfig(config)
 }
@@ -750,6 +730,7 @@ func initWriter() (*executor.InstanceMetadata, *massiveconfig.FetcherConfig) {
 		log.Error("[flatfiles] failed to parse config: %v", err)
 		os.Exit(1)
 	}
+	openRefdata(config)
 	utils.InstanceConfig = *config
 
 	rootDir := config.RootDirectory

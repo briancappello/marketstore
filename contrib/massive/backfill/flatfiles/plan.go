@@ -13,7 +13,7 @@ import (
 )
 
 // SymbolCoverage pairs a symbol with the sync window already confirmed for it,
-// as read from the per-symbol sync store (sync_queries / asset_data_vendor).
+// as read from the reference data's coverage (market.security_vendor_coverage).
 // A zero Window means no sync record exists yet.
 type SymbolCoverage struct {
 	Info   massiveconfig.SymbolInfo
@@ -204,10 +204,9 @@ func RunSyncedBackfill(
 	ctx context.Context,
 	s3Client *S3Client,
 	w backfill.Writer,
-	db massiveconfig.PGDB,
+	coverage massiveconfig.Coverage,
 	symbolInfos []massiveconfig.SymbolInfo,
-	syncQueries massiveconfig.SyncQuerySet,
-	timeframe string,
+	timeframe string, // also the coverage key (a query_start key)
 	ffType FlatFileType,
 	startDate, endDate time.Time,
 	cfg BackfillConfig,
@@ -217,7 +216,7 @@ func RunSyncedBackfill(
 		parallelism = 8
 	}
 
-	// Read every symbol's confirmed window in parallel (pgxpool is safe).
+	// Read every symbol's confirmed window in parallel (the pool is safe).
 	coverages := make([]SymbolCoverage, len(symbolInfos))
 	readWP := worker.NewWorkerPool(ctx, parallelism)
 	for i, si := range symbolInfos {
@@ -230,7 +229,7 @@ func RunSyncedBackfill(
 			// ID 0 = symbol has no row in the sync store (static/CLI list):
 			// treat as no confirmed coverage so the full range is fetched.
 			if info.ID != 0 {
-				cov.Window = massiveconfig.ReadSyncWindow(ctx, db, syncQueries.Read, info.ID)
+				cov.Window = massiveconfig.ReadCoverage(ctx, coverage, timeframe, info.ID)
 			}
 			coverages[idx] = cov
 		})
@@ -295,7 +294,7 @@ func RunSyncedBackfill(
 	}
 
 	// ponytail: coverage is persisted once per symbol after the run rather than
-	// per date. Per-date writes would be symbols x dates UPDATEs; re-running an
+	// per date. Per-date writes would be symbols x dates writes; re-running an
 	// interrupted backfill is idempotent (WriteCSM overwrites by epoch), so the
 	// only cost of a crash is redoing work, never wrong coverage. Coverage()
 	// omits symbols with no outstanding work, so untouched rows are never
@@ -308,12 +307,10 @@ func RunSyncedBackfill(
 		}
 		upd := u
 		writeWP.Do(func() {
-			if err := massiveconfig.WriteSyncTimestamp(
-				ctx, db, syncQueries.WriteOldest, upd.Info.ID, upd.Oldest); err != nil {
+			if err := coverage.ExtendOldest(ctx, upd.Info.ID, timeframe, upd.Oldest); err != nil {
 				log.Warn("[flatfiles] failed to write oldest sync for %s (%s): %v", upd.Info.Symbol, timeframe, err)
 			}
-			if err := massiveconfig.WriteSyncTimestamp(
-				ctx, db, syncQueries.WriteNewest, upd.Info.ID, upd.Newest); err != nil {
+			if err := coverage.ExtendNewest(ctx, upd.Info.ID, timeframe, upd.Newest); err != nil {
 				log.Warn("[flatfiles] failed to write newest sync for %s (%s): %v", upd.Info.Symbol, timeframe, err)
 			}
 		})

@@ -1,18 +1,16 @@
 package massiveconfig
 
 import (
-	"context"
 	"fmt"
 	"sort"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/alpacahq/marketstore/v4/refdata"
 	"github.com/alpacahq/marketstore/v4/utils/log"
 )
 
 const (
-	// DBQueryTimeout is the timeout for database queries.
+	// DBQueryTimeout is the timeout for reference-data reads.
 	DBQueryTimeout = 30 * time.Second
 	// DateFormat is the expected format for date strings.
 	DateFormat = "2006-01-02"
@@ -33,25 +31,13 @@ const (
 type SymbolInfo struct {
 	// Symbol is the ticker symbol (e.g., "AAPL").
 	Symbol string
-	// ID is the database primary key for this symbol. Used as $1 in sync queries.
-	// Zero when using static symbols (no database).
+	// ID is the security's id in the reference data, which keys its backfill
+	// coverage. Zero when using static symbols (no reference data).
 	ID int64
 	// ListingDate is the optional date when the symbol started trading.
 	// If set and more recent than the global query_start, backfill starts from this date.
 	// If nil, the global query_start is used.
 	ListingDate *time.Time
-}
-
-// SyncQuerySet defines the SQL queries for reading and writing sync timestamps
-// for a specific data type. The queries use PostgreSQL $N bind parameters:
-//   - Read: $1 = asset_id. Must return two TIMESTAMPTZ columns: (oldest, newest).
-//     Returns zero rows if no sync record exists for this asset.
-//   - WriteOldest: $1 = asset_id, $2 = timestamp. Updates the oldest sync boundary.
-//   - WriteNewest: $1 = asset_id, $2 = timestamp. Updates the newest sync boundary.
-type SyncQuerySet struct {
-	Read        string `json:"read"`
-	WriteOldest string `json:"write_oldest"`
-	WriteNewest string `json:"write_newest"`
 }
 
 // FetcherConfig defines the configuration for the Massive data fetcher plugin.
@@ -90,26 +76,9 @@ type FetcherConfig struct {
 	// SplitsSyncTime is the daily split-sync time, "HH:MM" America/New_York.
 	// Defaults to DefaultSplitsSyncTime.
 	SplitsSyncTime string `json:"splits_sync_time"`
-	// SymbolsDSN is the PostgreSQL connection string for fetching symbols and
-	// storing sync timestamps. When set, symbols are queried from the database
-	// and the static Symbols field is ignored.
-	// Example: "postgres://user:pass@localhost:5432/mydb?sslmode=disable"
-	SymbolsDSN string `json:"symbols_dsn"`
-	// SymbolsQuery is the SQL query to execute when SymbolsDSN is set.
-	// The query must return exactly 3 columns: (id, ticker, listing_date).
-	//   - id: integer primary key, used as $1 in sync queries
-	//   - ticker: string symbol name
-	//   - listing_date: nullable date (DATE, TIMESTAMP, TIMESTAMPTZ, or YYYY-MM-DD string)
-	// Example: "SELECT id, ticker, listed FROM asset WHERE is_active = TRUE"
-	SymbolsQuery string `json:"symbols_query"`
 	// BackfillParallelism is the number of symbols to backfill concurrently.
 	// Defaults to runtime.NumCPU() if not set or zero.
 	BackfillParallelism int `json:"backfill_parallelism"`
-	// SyncQueries maps data type keys (matching query_start keys) to SQL query sets
-	// for reading and writing sync timestamps. Required when symbols_dsn is set
-	// and query_start is non-empty: every key in query_start must have a corresponding
-	// entry in sync_queries.
-	SyncQueries map[string]SyncQuerySet `json:"sync_queries"`
 	// S3AccessKey is the access key ID for the Massive flat files S3 endpoint.
 	// Falls back to MASSIVE_S3_ACCESS_KEY environment variable.
 	S3AccessKey string `json:"s3_access_key"`
@@ -182,29 +151,6 @@ func ValidateConfig(config *FetcherConfig) error {
 		return err
 	}
 
-	if config.SymbolsDSN != "" {
-		if config.SymbolsQuery == "" {
-			return fmt.Errorf("symbols_query is required when symbols_dsn is set")
-		}
-
-		// Every query_start key must have a corresponding sync_queries entry.
-		for key := range config.QueryStart {
-			sq, ok := config.SyncQueries[key]
-			if !ok {
-				return fmt.Errorf("sync_queries entry required for query_start key %q", key)
-			}
-			if sq.Read == "" {
-				return fmt.Errorf("sync_queries[%q].read is required", key)
-			}
-			if sq.WriteOldest == "" {
-				return fmt.Errorf("sync_queries[%q].write_oldest is required", key)
-			}
-			if sq.WriteNewest == "" {
-				return fmt.Errorf("sync_queries[%q].write_newest is required", key)
-			}
-		}
-	}
-
 	if config.DynamicTicks {
 		hasTick := false
 		for _, dt := range config.WSDataTypes {
@@ -224,89 +170,6 @@ func ValidateConfig(config *FetcherConfig) error {
 		}
 	}
 	return nil
-}
-
-// FetchSymbolsFromDB queries PostgreSQL for the list of symbols to track.
-// The query must return exactly 3 columns: (id, ticker, listing_date).
-//   - id: integer primary key (used as $1 in sync queries)
-//   - ticker: string symbol name
-//   - listing_date: nullable date (DATE, TIMESTAMP, TIMESTAMPTZ, or YYYY-MM-DD string)
-func FetchSymbolsFromDB(dsn, query string) ([]SymbolInfo, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), DBQueryTimeout)
-	defer cancel()
-
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return nil, fmt.Errorf("connect to postgres: %w", err)
-	}
-	defer conn.Close(ctx)
-
-	rows, err := conn.Query(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("execute query: %w", err)
-	}
-	defer rows.Close()
-
-	// Validate column count.
-	fieldDescs := rows.FieldDescriptions()
-	colCount := len(fieldDescs)
-	if colCount != 3 {
-		return nil, fmt.Errorf("symbols_query must return 3 columns (id, ticker, listed), got %d", colCount)
-	}
-
-	var symbols []SymbolInfo
-	for rows.Next() {
-		var (
-			id          int64
-			symbol      string
-			listingDate interface{}
-		)
-		if err := rows.Scan(&id, &symbol, &listingDate); err != nil {
-			return nil, fmt.Errorf("scan row: %w", err)
-		}
-
-		info := SymbolInfo{
-			Symbol: symbol,
-			ID:     id,
-		}
-
-		if listingDate != nil {
-			parsedDate, err := parseListingDate(listingDate)
-			if err != nil {
-				log.Warn("[massive] failed to parse listing date for %s: %v, using nil", symbol, err)
-			} else {
-				info.ListingDate = &parsedDate
-			}
-		}
-
-		symbols = append(symbols, info)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate rows: %w", err)
-	}
-
-	return symbols, nil
-}
-
-// parseListingDate converts various date formats to time.Time.
-// Supported: time.Time (DATE, TIMESTAMP, TIMESTAMPTZ), string (YYYY-MM-DD).
-// For datetime values, only the date portion is used.
-func parseListingDate(val interface{}) (time.Time, error) {
-	switch v := val.(type) {
-	case time.Time:
-		// Extract just the date portion, ignoring time and timezone.
-		return time.Date(v.Year(), v.Month(), v.Day(), 0, 0, 0, 0, time.UTC), nil
-	case string:
-		// Parse as YYYY-MM-DD.
-		t, err := time.Parse(DateFormat, v)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("invalid date string %q: %w", v, err)
-		}
-		return t, nil
-	default:
-		return time.Time{}, fmt.Errorf("unsupported date type %T", val)
-	}
 }
 
 // backfillKeyRank orders query_start keys from finest to coarsest granularity.
@@ -384,4 +247,15 @@ func EffectiveBackfillStart(configStart time.Time, listingDate *time.Time) time.
 		return *listingDate
 	}
 	return configStart
+}
+
+// SymbolInfosFromUniverse converts the reference data's universe into the
+// plugin's symbol list: the security id keys coverage, and the first listing
+// date bounds the backfill start.
+func SymbolInfosFromUniverse(universe []refdata.Security) []SymbolInfo {
+	infos := make([]SymbolInfo, len(universe))
+	for i, sec := range universe {
+		infos[i] = SymbolInfo{Symbol: sec.Ticker, ID: sec.ID, ListingDate: sec.FirstListed}
+	}
+	return infos
 }

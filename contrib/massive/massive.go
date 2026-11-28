@@ -14,8 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/alpacahq/marketstore/v4/contrib/calendar"
 	"github.com/alpacahq/marketstore/v4/contrib/massive/api"
 	"github.com/alpacahq/marketstore/v4/contrib/massive/backfill"
@@ -31,6 +29,7 @@ import (
 	"github.com/alpacahq/marketstore/v4/models"
 	"github.com/alpacahq/marketstore/v4/planner"
 	"github.com/alpacahq/marketstore/v4/plugins/bgworker"
+	"github.com/alpacahq/marketstore/v4/refdata"
 	"github.com/alpacahq/marketstore/v4/utils"
 	"github.com/alpacahq/marketstore/v4/utils/io"
 	"github.com/alpacahq/marketstore/v4/utils/log"
@@ -144,6 +143,9 @@ func normalizeMapKeys(v interface{}) interface{} {
 // MassiveFetcher is a MarketStore background worker that streams
 // real-time market data from the Massive WebSocket API, with optional
 // backfill from the REST API on startup.
+// coverageVendor is this plugin's data vendor key in the reference data.
+const coverageVendor = "massive"
+
 type MassiveFetcher struct {
 	config      massiveconfig.FetcherConfig
 	wsDataTypes map[string]struct{} // 1Min, 1Sec, trades, quotes
@@ -156,6 +158,9 @@ type MassiveFetcher struct {
 	// don't re-pay TCP dial + TLS handshake costs and don't leak
 	// orphaned idle connections from prior cycles.
 	httpClient *http.Client
+	// coverage records backfill coverage per security; nil without reference
+	// data (static symbols), which backfills each key's whole range.
+	coverage massiveconfig.Coverage
 
 	// subMgr is the ref-counted source of truth for dynamic tick
 	// subscriptions. Non-nil only when dynamic_ticks is enabled.
@@ -193,14 +198,21 @@ func NewBgWorker(conf map[string]interface{}) (bgworker.BgWorker, error) {
 	}
 
 	// Fetch symbols from PostgreSQL if configured, otherwise use static Symbols list.
-	if config.SymbolsDSN != "" {
-		symbolInfos, err := massiveconfig.FetchSymbolsFromDB(config.SymbolsDSN, config.SymbolsQuery)
+	// The universe comes from the reference data when it is configured (sql:),
+	// otherwise from the static symbols list.
+	var coverage massiveconfig.Coverage
+	if store := refdata.Default(); store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), massiveconfig.DBQueryTimeout)
+		universe, err := store.Universe(ctx)
+		cancel()
 		if err != nil {
-			return nil, fmt.Errorf("fetch symbols from database: %w", err)
+			return nil, fmt.Errorf("read the universe: %w", err)
 		}
-		if len(symbolInfos) == 0 {
-			return nil, fmt.Errorf("no symbols returned from database query")
+		if len(universe) == 0 {
+			return nil, fmt.Errorf("the universe is empty: run the reference-data sync first")
 		}
+		symbolInfos := massiveconfig.SymbolInfosFromUniverse(universe)
+		coverage = store.Coverage(coverageVendor)
 		config.SymbolInfos = symbolInfos
 		// Also populate Symbols for WebSocket streaming (which ignores dates).
 		config.Symbols = make([]string, len(symbolInfos))
@@ -215,9 +227,9 @@ func NewBgWorker(conf map[string]interface{}) (bgworker.BgWorker, error) {
 			}
 		}
 		if withDates > 0 {
-			log.Info("[massive] loaded %d symbols from database (%d with listing dates)", len(symbolInfos), withDates)
+			log.Info("[massive] loaded %d symbols from the universe (%d with listing dates)", len(symbolInfos), withDates)
 		} else {
-			log.Info("[massive] loaded %d symbols from database", len(symbolInfos))
+			log.Info("[massive] loaded %d symbols from the universe", len(symbolInfos))
 		}
 	} else {
 		// Convert static Symbols to SymbolInfos (no listing dates, no IDs).
@@ -280,6 +292,7 @@ func NewBgWorker(conf map[string]interface{}) (bgworker.BgWorker, error) {
 		ctx:              ctx,
 		cancel:           cancel,
 		httpClient:       httpClient,
+		coverage:         coverage,
 		subMgr:           subMgr,
 		dynClients:       dynClients,
 		enabledTickTypes: enabledTickTypes,
@@ -1052,21 +1065,9 @@ func (mf *MassiveFetcher) runBackfill() error {
 	// pool persists across reconnect-triggered gap-fills.
 	httpClient := mf.httpClient
 
-	// Open a connection pool for sync reads/writes throughout the backfill.
-	// Using pgxpool.Pool instead of pgx.Conn so that multiple symbol-level
-	// goroutines can safely perform concurrent database operations.
-	var pgPool *pgxpool.Pool
-	hasSyncQueries := len(mf.config.SyncQueries) > 0 && mf.config.SymbolsDSN != ""
-	if hasSyncQueries {
-		ctx, cancel := context.WithTimeout(mf.ctx, massiveconfig.DBQueryTimeout)
-		var err error
-		pgPool, err = pgxpool.New(ctx, mf.config.SymbolsDSN)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("connect to postgres for sync: %w", err)
-		}
-		defer pgPool.Close()
-	}
+	// Coverage is read and extended concurrently by the symbol workers; the
+	// reference data's pool makes that safe.
+	cov := mf.coverage
 
 	parallelism := mf.config.BackfillParallelism
 	if parallelism <= 0 {
@@ -1091,7 +1092,7 @@ func (mf *MassiveFetcher) runBackfill() error {
 	phase1.Add(1)
 	go func() {
 		defer phase1.Done()
-		flatFileDone = mf.runFlatFileBackfill(pgPool, parallelism, endRegular, endExtended, now)
+		flatFileDone = mf.runFlatFileBackfill(cov, parallelism, endRegular, endExtended, now)
 	}()
 
 	phase1.Add(1)
@@ -1159,18 +1160,24 @@ func (mf *MassiveFetcher) runBackfill() error {
 					continue
 				}
 
-				// Read the sync window from the database.
+				// Read the confirmed coverage. Without it (no reference data,
+				// an untracked key, or a static symbol) the whole range is
+				// backfilled.
 				var sw massiveconfig.SyncWindow
-				syncQueries, haveSQ := mf.config.SyncQueries[key]
-				if haveSQ && pgPool != nil && currentSymInfo.ID != 0 {
-					sw = massiveconfig.ReadSyncWindow(mf.ctx, pgPool, syncQueries.Read, currentSymInfo.ID)
+				tracked := cov != nil && cov.Tracks(key) && currentSymInfo.ID != 0
+				if tracked {
+					sw = massiveconfig.ReadCoverage(mf.ctx, cov, key, currentSymInfo.ID)
+				}
+				var keyCov massiveconfig.Coverage
+				if tracked {
+					keyCov = cov
 				}
 
 				// --- Forward gap: new market data since last sync ---
-				mf.backfillForward(httpClient, pgPool, writerWP, currentSymInfo, key, effectiveStart, end, sw, syncQueries, batchSize)
+				mf.backfillForward(httpClient, keyCov, writerWP, currentSymInfo, key, effectiveStart, end, sw, batchSize)
 
 				// --- Backward gap: query_start moved earlier than oldest sync ---
-				mf.backfillBackward(httpClient, pgPool, writerWP, currentSymInfo, key, effectiveStart, sw, syncQueries, batchSize)
+				mf.backfillBackward(httpClient, keyCov, writerWP, currentSymInfo, key, effectiveStart, sw, batchSize)
 			}
 		})
 	}
@@ -1192,7 +1199,7 @@ func (mf *MassiveFetcher) runBackfill() error {
 // backfill uses) whenever a database is configured. Without a database there is
 // no per-symbol store, so the global checkpoint file is used instead.
 func (mf *MassiveFetcher) runFlatFileBackfill(
-	pgPool *pgxpool.Pool, parallelism int, endRegular, endExtended, now time.Time,
+	cov massiveconfig.Coverage, parallelism int, endRegular, endExtended, now time.Time,
 ) map[string]bool {
 	done := make(map[string]bool)
 
@@ -1274,9 +1281,9 @@ func (mf *MassiveFetcher) runFlatFileBackfill(
 		// The global checkpoint records dates the downloader processed, not
 		// coverage each symbol actually has, so a symbol added after a range
 		// was downloaded would otherwise never be backfilled for that range.
-		if syncQueries, haveSQ := mf.config.SyncQueries[key]; haveSQ && pgPool != nil {
-			flatfiles.RunSyncedBackfill(mf.ctx, s3Client, w, pgPool, mf.config.SymbolInfos,
-				syncQueries, key, ffType, configStart, endDate,
+		if cov != nil && cov.Tracks(key) {
+			flatfiles.RunSyncedBackfill(mf.ctx, s3Client, w, cov, mf.config.SymbolInfos,
+				key, ffType, configStart, endDate,
 				flatfiles.BackfillConfig{Parallelism: parallelism})
 			done[key] = true
 			continue
@@ -1485,13 +1492,12 @@ func resolveEnvVar(name string) string {
 // timestamp (or local data) up to the market close time.
 func (mf *MassiveFetcher) backfillForward(
 	httpClient *http.Client,
-	db massiveconfig.PGDB,
+	cov massiveconfig.Coverage, // nil when this symbol and key are not tracked
 	writerWP *worker.Pool,
 	symInfo massiveconfig.SymbolInfo,
 	dataType string,
 	effectiveStart, end time.Time,
 	sw massiveconfig.SyncWindow,
-	syncQueries massiveconfig.SyncQuerySet,
 	batchSize int,
 ) {
 	symbol := symInfo.Symbol
@@ -1541,14 +1547,14 @@ func (mf *MassiveFetcher) backfillForward(
 	}
 
 	// Write the newest sync timestamp after successful backfill.
-	if db != nil && syncQueries.WriteNewest != "" && symInfo.ID != 0 {
-		if writeErr := massiveconfig.WriteSyncTimestamp(mf.ctx, db, syncQueries.WriteNewest, symInfo.ID, end); writeErr != nil {
+	if cov != nil {
+		if writeErr := cov.ExtendNewest(mf.ctx, symInfo.ID, dataType, end); writeErr != nil {
 			log.Warn("[massive] failed to write newest sync for %s %s: %v", symbol, dataType, writeErr)
 		}
 	}
 
 	// Also write oldest if this is the first sync (no prior record).
-	if sw.Oldest == nil && db != nil && syncQueries.WriteOldest != "" && symInfo.ID != 0 {
+	if sw.Oldest == nil && cov != nil {
 		writeStart := effectiveStart
 		if sw.Newest != nil {
 			// We only filled forward, oldest was already set or doesn't need to move.
@@ -1556,7 +1562,7 @@ func (mf *MassiveFetcher) backfillForward(
 		}
 		// On first sync, oldest = effectiveStart (the beginning of what we requested).
 		if sw.Newest == nil {
-			if writeErr := massiveconfig.WriteSyncTimestamp(mf.ctx, db, syncQueries.WriteOldest, symInfo.ID, writeStart); writeErr != nil {
+			if writeErr := cov.ExtendOldest(mf.ctx, symInfo.ID, dataType, writeStart); writeErr != nil {
 				log.Warn("[massive] failed to write oldest sync for %s %s: %v", symbol, dataType, writeErr)
 			}
 		}
@@ -1567,13 +1573,12 @@ func (mf *MassiveFetcher) backfillForward(
 // up to the oldest sync timestamp when query_start has been moved earlier.
 func (mf *MassiveFetcher) backfillBackward(
 	httpClient *http.Client,
-	db massiveconfig.PGDB,
+	cov massiveconfig.Coverage, // nil when this symbol and key are not tracked
 	writerWP *worker.Pool,
 	symInfo massiveconfig.SymbolInfo,
 	dataType string,
 	effectiveStart time.Time,
 	sw massiveconfig.SyncWindow,
-	syncQueries massiveconfig.SyncQuerySet,
 	batchSize int,
 ) {
 	symbol := symInfo.Symbol
@@ -1604,8 +1609,8 @@ func (mf *MassiveFetcher) backfillBackward(
 	}
 
 	// Update the oldest sync timestamp.
-	if db != nil && syncQueries.WriteOldest != "" && symInfo.ID != 0 {
-		if writeErr := massiveconfig.WriteSyncTimestamp(mf.ctx, db, syncQueries.WriteOldest, symInfo.ID, effectiveStart); writeErr != nil {
+	if cov != nil {
+		if writeErr := cov.ExtendOldest(mf.ctx, symInfo.ID, dataType, effectiveStart); writeErr != nil {
 			log.Warn("[massive] failed to write oldest sync for %s %s: %v", symbol, dataType, writeErr)
 		}
 	}

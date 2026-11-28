@@ -150,3 +150,22 @@ Tests in `refdata/grants_test.go`, run as each role through `SET ROLE`:
   - *Why there:* the server and both backfill commands parse `mkts.yml` with it, so one check covers all three. In the plugin, a construction error is only logged and startup goes on.
 - **Checked on p1's real `mkts.yml`:** the flat-files and REST backfill commands both exit 1 with that error.
 - **Deploy caveat.** From this commit, a marketstore built from `master` refuses taichi's and p1's current `mkts.yml`, and the readers in section 3 still use the removed keys. So `master` must not be deployed, and p1 must not be rebuilt and restarted from it, until the cut-over (5.2), when the code and the configs change together. p1's running binary is unaffected.
+
+## 3.1 and 3.5 The massive plugin and its backfill commands (2026-11-28)
+
+These two land together, because they share the helpers that were removed.
+
+- **The interface.** `massiveconfig.Coverage` (`Tracks`, `Read`, `ExtendOldest`, `ExtendNewest`) is defined at the consumer and implemented by `*refdata.Coverage`. `massiveconfig.SyncWindow` is now an alias of `refdata.Window`.
+- **Removed:** `PGDB`, `SyncQuerySet`, `ReadSyncWindow`, `WriteSyncTimestamp`, `FetchSymbolsFromDB`, `parseListingDate`, the `symbols_dsn`, `symbols_query` and `sync_queries` fields, and their `ValidateConfig` checks.
+- **The plugin** takes its universe from `refdata.Default().Universe()` (security id, ticker, `first_listed` as `ListingDate`) and refuses an empty universe. Without reference data it uses the static `symbols`, with no coverage. A key the store does not track (anything but `1Min` and `1D`) is backfilled over its whole range, as a missing `sync_queries` entry was before.
+- **The backfill commands** open `refdata` from `mkts.yml`'s `sql:` section as readers. They exit if the schema is older than theirs. They take the universe ahead of static symbols, and the flat-files command records coverage.
+- **Live run on p1** (scratch universe AAPL = 101, SPY = 102, plus one delisted security; taichi's Massive and S3 keys in a mode-600 file, deleted afterwards):
+  - `flatfiles -to 2026-11-26`: `loaded 2 symbols from the universe`, two 1D dates, and coverage rows created for 101 and 102 (`daily_oldest` 2026-11-24, `daily_newest` 2026-11-25; 11-26 was Thanksgiving).
+  - `rest -to 2026-11-27`: `loaded 2 symbols from the universe`, backfill complete.
+
+### Pre-existing defect found: the flat-files path re-downloads its last date (Tier 4)
+
+- **Root cause.** The flat-files path records "covered through D" as midnight UTC of D (`truncateToDate`). pgx returns `timestamptz` in the process's local time zone: p1 and taichi are `America/Denver`. Reading that back, `truncateToDate` takes the local calendar date, D−1, so D is outstanding again on every run. The REST path stores real instants (16:00 or 20:00 ET), which read back on the right date.
+- **Impact.** Every backfill run re-downloads and rewrites the last covered flat-file date for every symbol, for `1Min` as well as `1D`. It is idempotent, so it costs only bandwidth and time. Nothing is lost.
+- **This change did not cause it.** The old `sync_queries` read scanned through the same pgx path.
+- **Fix (needs a decision):** give coverage timestamps one meaning. For example, store the end of the covered session as an instant in both paths, or normalise to `America/New_York` dates when reading.

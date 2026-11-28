@@ -83,6 +83,15 @@ func (s *Store) IsReplica() bool { return s.replica }
 // close the pool.
 func (s *Store) sqlDB() *sql.DB { return stdlib.OpenDBFromPool(s.pool) }
 
+// CheckVersion returns an error when the database's market schema is older
+// than this binary's. Tools that only read and record coverage call it after
+// opening as a reader, and refuse to run on an older schema.
+func (s *Store) CheckVersion(ctx context.Context) error {
+	db := s.sqlDB()
+	defer db.Close()
+	return CheckVersion(ctx, db)
+}
+
 // CheckVersion returns an error when db's market schema is older than the
 // newest migration this binary carries. It only reads.
 func CheckVersion(ctx context.Context, db *sql.DB) error {

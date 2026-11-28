@@ -343,8 +343,8 @@ func applyConfigDefaults(cfg *massiveconfig.FetcherConfig) {
 	}
 
 	// Symbols from config (join as glob pattern).
-	// Only apply if symbols_dsn is not set (database takes precedence).
-	if symbols == "" && cfg.SymbolsDSN == "" && len(cfg.Symbols) > 0 {
+	// Only apply without reference data (the universe takes precedence).
+	if symbols == "" && refStore == nil && len(cfg.Symbols) > 0 {
 		if len(cfg.Symbols) == 1 {
 			symbols = cfg.Symbols[0]
 		} else {
@@ -428,8 +428,8 @@ func runBackfill(ctx context.Context, name string, symbols []massiveconfig.Symbo
 }
 
 // resolveSymbolInfos resolves symbols from CLI flag, database, or API.
-// Priority: CLI -symbols flag > database (symbols_dsn) > API glob pattern.
-// Database resolution returns symbols with optional listing dates.
+// Priority: CLI -symbols flag > the universe (sql:) > API glob pattern.
+// The universe returns symbols with their security ids and listing dates.
 // API resolution returns symbols without listing dates.
 func resolveSymbolInfos(client *http.Client, cfg *massiveconfig.FetcherConfig) []massiveconfig.SymbolInfo {
 	// Priority 1: CLI -symbols flag (explicit override).
@@ -443,18 +443,10 @@ func resolveSymbolInfos(client *http.Client, cfg *massiveconfig.FetcherConfig) [
 		return result
 	}
 
-	// Priority 2: Database query (with potential listing dates).
-	if cfg != nil && cfg.SymbolsDSN != "" {
-		if cfg.SymbolsQuery == "" {
-			log.Error("[massive] symbols_query is required when symbols_dsn is set")
-			os.Exit(1)
-		}
-		infos, err := massiveconfig.FetchSymbolsFromDB(cfg.SymbolsDSN, cfg.SymbolsQuery)
-		if err != nil {
-			log.Error("[massive] failed to fetch symbols from database: %v", err)
-			os.Exit(1)
-		}
-		log.Info("[massive] loaded %d symbols from database", len(infos))
+	// Priority 2: the universe, from the reference data.
+	if refStore != nil {
+		infos := universeSymbols()
+		log.Info("[massive] loaded %d symbols from the universe", len(infos))
 		return infos
 	}
 
@@ -521,6 +513,7 @@ func loadConfigOnly() *massiveconfig.FetcherConfig {
 		log.Error("[massive] failed to parse config: %v", err)
 		os.Exit(1)
 	}
+	openRefdata(config)
 
 	return findMassiveBgWorkerConfig(config)
 }
@@ -537,6 +530,7 @@ func initWriter() (*executor.InstanceMetadata, *massiveconfig.FetcherConfig) {
 		log.Error("[massive] failed to parse config: %v", err)
 		os.Exit(1)
 	}
+	openRefdata(config)
 	utils.InstanceConfig = *config
 
 	rootDir := config.RootDirectory
