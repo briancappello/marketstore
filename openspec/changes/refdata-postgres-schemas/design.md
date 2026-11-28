@@ -7,6 +7,12 @@ See proposal.md (Why). The current state that shapes the approach:
   - `contrib/massive` reads the universe once in `NewBgWorker` (`FetchSymbolsFromDB`, `symbols_query`).
   - `contrib/massive` reads and writes backfill coverage in `asset_data_vendor` through `sync_queries` SQL strings in `mkts.yml`. They are keyed by `asset.id`.
   - The `marketstore-watchlists` plugin loads sector and industry mappings (`dsn`/`query` per strategy) with a background hourly reload.
+  - The massive backfill commands (`contrib/massive/backfill/flatfiles/cmd`, `backfill/rest/cmd`) are separate binaries. They read `mkts.yml`, call `FetchSymbolsFromDB`, and the flat-files command writes coverage through `sync_queries`.
+- **marketstore connects as `fa_techan`,** the same role as the Python stack. That role owns every table today.
+- **Master or replica is decided by `replication.master_host`** (`ReplicationSetting.IsReplica()`).
+- **The massive plugin has no WebSocket connection overnight.** `streamWithRestart` closes it after extended hours, runs the overnight backfill at 03:00 and reconnects at 03:58. Each connect builds a new `ws.Client` from the plugin's topics and symbols.
+- **The universe carries a listing date.** `SymbolInfo.ListingDate` (from `asset.listed`) overrides `query_start` per symbol for backfill.
+- **`marketstore-watchlists` is a separate Go module** (built with `replace => ../marketstore`). It cannot import marketstore's `internal/` packages.
 - **`pgx/v5` is already a module dependency** (`go.mod`), used by `contrib/massive`.
 - **Assets use joined-table inheritance** (`asset` plus `equity`/`etf`/`adr`/`bond`, discriminated by `type`). Sector and industry are columns on `equity`.
 - **Python domain tables reference securities by ticker string** (`position.ticker`, `order.ticker`, `trading_signal.ticker`, `research_hit.symbol`), except `watchlist_asset.asset_id`.
@@ -17,7 +23,8 @@ See proposal.md (Why). The current state that shapes the approach:
 ## Goals / Non-Goals
 
 **Goals:**
-- Every table has exactly one writer, and the database's roles enforce it, not just a convention.
+- Every table has exactly one writer. Between marketstore and Python, the database's roles enforce it, not just a convention. Between `fin` and `web` (one role) it stays a convention.
+- The cut-over fits in one weekend with markets closed, and changes as few credentials as possible.
 - A fresh database and taichi's existing one converge to the same schema through the same migrations.
 - Ids are preserved throughout, so backfill coverage and `watchlist_asset` survive.
 - `fin` stays usable headless: `fin`'s migrations and models work without `fa-techan` installed.
@@ -34,11 +41,26 @@ See proposal.md (Why). The current state that shapes the approach:
 
 | Schema | Owner role | Migrations | Readers |
 |---|---|---|---|
-| `market` | `marketstore` | marketstore (Go) | `fin_app` (SELECT), `market_reader` (SELECT) |
-| `fin` | `fin_app` | `fin` (alembic) | `fin_app` |
-| `web` | `fin_app` | `fa-techan` (alembic) | `fin_app` |
+| `market` | `marketstore` (new) | marketstore (Go) | `fa_techan` (SELECT, REFERENCES), `market_reader` (SELECT) |
+| `fin` | `fa_techan` | `fin` (alembic) | `fa_techan` |
+| `web` | `fa_techan` | `fa-techan` (alembic) | `fa_techan` |
 
-Foreign keys run `web → fin → market` and never back. Ownership is enforced by grants: `fin_app` has no `INSERT`/`UPDATE`/`DELETE` on `market`, so a Python write to a market table fails in Postgres, whatever the ORM allows.
+Foreign keys run `web → fin → market` and never back. Ownership is enforced by grants: `fa_techan` has no `INSERT`/`UPDATE`/`DELETE` on `market`, so a Python write to a market table fails in Postgres, whatever the ORM allows.
+
+- **`REFERENCES` is required.** Postgres checks it when a foreign key is created, and `SELECT` does not include it. Without it, `fin`'s `security_id` foreign keys fail with `permission denied`.
+- **The Python role stays `fa_techan`.** It already owns the `fin` and `web` tables and is in fa-techan's `.env`. Keeping it means no ownership change on the Python side and no credential change in fa-techan.
+
+**Bootstrap, not migrations, for roles.** Roles are cluster-wide, so a migration that creates them collides on every test database, and it would need `CREATEROLE` and a password in SQL. `refdata/bootstrap.sql` is run once with `psql` as the superuser. It is idempotent and does this:
+1. It creates the `marketstore` and `market_reader` login roles if they do not exist. Passwords are set afterwards with `\password`, never in the file.
+2. It runs `CREATE SCHEMA IF NOT EXISTS market AUTHORIZATION marketstore`.
+3. It transfers ownership of the `public` tables that move to `market` (the D4 inventory) to `marketstore`. `ALTER TABLE ... OWNER TO` takes the owned sequences with it.
+
+The grants are at the end of `00001_adopt` (D3), which marketstore runs as the owner. Privileges stay on a table through `SET SCHEMA` and `RENAME`, and default privileges cover the tables that later migrations create:
+- `USAGE` on schema `market` to `fa_techan` and `market_reader`.
+- `SELECT, REFERENCES ON ALL TABLES` to `fa_techan`, and `SELECT ON ALL TABLES` to `market_reader`.
+- `ALTER DEFAULT PRIVILEGES` with the same grants, so that tables created by later migrations are covered.
+
+If a role does not exist, the migration fails with Postgres's own error, which names the role.
 
 *Alternatives:*
 - **Separate databases.** This loses cross-schema foreign keys, the property that lets a watchlist entry point at a security.
@@ -47,8 +69,8 @@ Foreign keys run `web → fin → market` and never back. Ownership is enforced 
 ### D2. marketstore migrates `market` with embedded SQL and goose
 
 - **Format.** Migrations are plain `.sql` files in `refdata/migrations/`, embedded with `go:embed` and applied with `pressly/goose/v3`. goose takes an `embed.FS`, a custom version table (`market.goose_db_version`), and a Postgres advisory lock, so two starting processes cannot race.
-- **When they run.** On the master at startup, before any plugin loads, and through a new `marketstore tool refdata migrate|status` command for CI and manual use.
-- **Replicas** never migrate. They check that the schema version is at least the one they were built for, and log an error if it is not.
+- **When they run.** On the master at startup, before any plugin loads, and through a new `marketstore tool refdata migrate|status` command for CI and manual use. The master is an instance without `replication.master_host`.
+- **Replicas** never migrate. They check that the schema version is at least the one they were built for, and log an error if it is not. The backfill commands and `tool refdata sync` do the same check and never migrate.
 
 *Alternatives:*
 - **golang-migrate.** It is equivalent, but has a heavier driver/source abstraction.
@@ -57,29 +79,55 @@ Foreign keys run `web → fin → market` and never back. Ownership is enforced 
 
 ### D3. Baseline that adopts existing tables
 
-Migration `00001_adopt` creates schema `market`. Then, per table:
+Migration `00001_adopt` creates schema `market` if it does not exist (the bootstrap normally has). Then, per table in the D4 inventory:
 - **If the table exists in `public`** (taichi, p1): `ALTER TABLE public.<t> SET SCHEMA market`.
 - **Otherwise** (a fresh database): it creates the table.
 
+Plain goose SQL cannot branch, so the per-table choice is a `DO $$ ... $$` block that checks `to_regclass('public.<t>')`. The `CREATE TABLE` statements copy the schema of `fin`'s last alembic revision. Task 1.2's `pg_dump` comparison catches drift between that and taichi's actual tables. `00001_adopt` ends with the grants (D1).
+
 Ids and sequences move with the tables. Later migrations (D4) reshape `market` identically on both paths.
 
-On the Python side, `fin`'s existing six revisions are replaced by a new baseline for schema `fin` that adopts its tables the same way. The old `public.alembic_version` is dropped after the stamp.
+On the Python side, `fin`'s existing six revisions are replaced by a new baseline for schema `fin` that adopts its tables the same way. It also drops the junk tables (`intraday_bar`, `data_item`, `data_item_vendor`, `stats`) if they exist. `fa_techan` owns those tables, so this needs no ownership change. The old `public.alembic_version` is dropped after the stamp.
 
 ### D4. The `market` data model
 
-- **`security`.** This is the renamed `asset`, ids preserved, single-table: `kind` (equity, etf, adr, bond), `name`, `composite_figi`, `cik`, `share_class_figi`, `in_universe`, `universe_changed_at`. The subtype tables fold in; the few kind-specific columns become nullable columns.
+- **`security`.** This is the renamed `asset`, ids preserved, single-table: `kind` (equity, etf, adr, bond), `name`, `description`, `market_id`, `composite_figi`, `cik`, `share_class_figi`, `first_listed`, `in_universe`, `universe_changed_at`. The subtype tables fold in; the few kind-specific columns become nullable columns.
   - *Why:* joined inheritance across a schema boundary makes every reader join four tables for one row.
-- **`security_listing`.** Fields: `security_id`, `ticker`, `exchange_id`, `valid_from`, `valid_to`. A partial unique index on `ticker WHERE valid_to IS NULL` lets at most one security hold a ticker at a time.
+  - `first_listed` is the former `asset.listed`. It is the backfill start that `SymbolInfo.ListingDate` carries today, and a rename does not change it.
+  - `in_universe` is the former `is_active`.
+- **`security_listing`.** Fields: `security_id`, `ticker`, `exchange_id`, `valid_from`, `valid_to`. Two partial unique indexes:
+  - On `ticker WHERE valid_to IS NULL`: at most one security holds a ticker at a time.
+  - On `security_id WHERE valid_to IS NULL`: a security has at most one open ticker. A composite FIGI identifies one share class on one exchange, so this holds for the vendor data, and it makes a rename unambiguous.
+
+  An adopted `asset` row becomes one listing: `valid_from = listed` (null when unknown), and `valid_to = delisted`.
   - **Delisting** closes the listing.
   - **A ticker rename** closes one listing and opens another for the same security.
 - **The universe** is the open listings of securities with `in_universe`: what marketstore ingests. `in_universe = false` is the reversible "deactivated" state.
-- **`classification`.** Fields: `security_id` (PK), `sector_id`, `industry_id`, `source` (yahoo, inferred_sic, inferred_nasdaq), `sic_code`, `classified_at`. Plus `sector` and `industry`.
+- **`classification`.** Fields: `security_id` (PK), `sector_id`, `industry_id`, `source` (yahoo, inferred_sic, inferred_nasdaq), `sic_code`, `classified_at`. It is filled from `equity` and `adr`, which both carry sector and industry today. Plus `sector` and `industry`.
 - **`yahoo_profile_cache`.** Fields: `symbol`, `fetched_at`, `status`, `sector`, `industry`. It replaces `~/.fin/yahoo-info.jsonl`, so a resumed or repeated run reuses answers, and the cache lives with the data.
-- **`index`, `index_membership`.** Fields: `index_id`, `security_id`, `valid_from`, `valid_to`.
+- **`index`, `index_membership`.** `index_membership` is the former `equity_index`, with these fields: `index_id`, `security_id`, `valid_from`, `valid_to`. Adopted rows get `valid_from` = the migration date, because earlier history is unknown. `index` is a non-reserved keyword in Postgres and works unquoted as a table name, as it does today.
 - **`security_vendor_coverage`.** This is the renamed `asset_data_vendor`, unchanged in content.
 - **`broker_tradability`.** This is today's `asset_broker`.
 - **`sync_run`.** Fields: `started_at`, `finished_at`, `dry_run`, vendor list sizes, counts per action, `error`.
-- **Kept:** `exchange`, `market`, `country`, `currency`, `data_vendor`.
+- **Kept:** `exchange`, `market`, `country`, `currency`, `data_vendor`, `index_data_vendor`, `broker`.
+
+**Table inventory.** Every table in `public` today has one fate:
+
+| Today (`public`) | Becomes | Done by |
+|---|---|---|
+| `asset`, `equity`, `etf`, `adr`, `bond` | `market.security` (+ `security_listing`, `classification`) | marketstore |
+| `asset_data_vendor` | `market.security_vendor_coverage` | marketstore |
+| `asset_broker` | `market.broker_tradability` | marketstore |
+| `equity_index` | `market.index_membership` | marketstore |
+| `exchange`, `market`, `country`, `currency`, `sector`, `industry`, `data_vendor`, `index`, `index_data_vendor`, `broker` | same name in `market` | marketstore |
+| `watchlist`, `strategy`, `strategy_run`, `run_snapshot`, `trading_signal`, `position`, `order`, `research_run`, `research_hit` | same name in `fin` | `fin` |
+| `watchlist_asset` | `fin.watchlist_security` | `fin` |
+| `intraday_bar`, `data_item`, `data_item_vendor`, `stats` | dropped | `fin` |
+| `user` | `fin.user` + `web.user_auth` | `fin`, `fa-techan` |
+| `access_token` | same name in `web` | `fa-techan` |
+| `alembic_version` | dropped after the new stamps | `fin` |
+
+The bootstrap transfers ownership of the marketstore rows of this table only.
 
 ### D5. Identity resolution
 
@@ -90,7 +138,11 @@ The sync matches each Massive ticker to a security in this order:
 2. **No FIGI match, but the ticker's open listing belongs to a security without a FIGI** (legacy rows before the backfill). It is the same security, and the FIGI is recorded.
 3. **Otherwise** it is a **new security.** If another security still holds the ticker's open listing, that listing is closed first. That is ticker reuse: the old security keeps its history and stops matching the ticker.
 
-A Massive ticker with no composite FIGI (some new listings and ETFs) falls back to rule 2 by ticker, and the sync run counts it as `identity_unverified`.
+**No usable FIGI.** Two cases bypass rules 1–3 and match by ticker only: the ticker's open listing, if any, is the same security, whatever FIGI that security has. Otherwise it is a new security. The run counts these tickers as `identity_unverified`.
+- **Massive gives no composite FIGI** (some new listings and ETFs). A FIGI that is missing for one day therefore never splits a security.
+- **A FIGI collision:** in one Massive response, two or more tickers carry the same composite FIGI. The FIGI is ignored for those tickers, so they cannot "rename" back and forth. The run also counts them as `figi_collision`.
+
+**Delisting is decided per security, after identity.** All Massive tickers are resolved first. A security is on Massive when some Massive ticker resolved to it. Alpaca has no FIGI, so a security is on Alpaca when its resolved open ticker is tradable there. After FB→META, the security is therefore renamed, not delisted.
 
 *Alternative:* match by CIK. CIK identifies the issuer, not the security. One company has several share classes and warrants (PSNY, PSNYW), so CIK alone would merge them.
 
@@ -98,7 +150,7 @@ A Massive ticker with no composite FIGI (some new listings and ETFs) falls back 
 
 - **Location.** `refdata/sync` lives in the marketstore binary, not in a plugin.
   - *Why:* both the massive plugin and the watchlist plugin consume its output, and a plugin's lifetime and config are its own.
-  - *How it runs:* it runs when `sql.sync.enabled` is true and the instance is the master.
+  - *How it runs:* it runs when `sql.sync.enabled` is true and the instance is the master (no `replication.master_host`).
 - **Vendor clients.** They are ported from `fin`: Massive reference tickers and ticker details (SIC), Alpaca assets (raw JSON, so an exchange that is new to the vendor cannot fail the sync), the Nasdaq screener, Yahoo `quoteSummary` (`assetProfile`, with the cookie-and-crumb handshake that yfinance performs), and the Wikipedia index tables (`goquery`).
   - *Where they live:* under `refdata/vendors/`, separate from `contrib/massive/api`, so the sync does not depend on a plugin package.
 - **Schedule.** Daily at `sql.sync.time` (America/New_York, default `01:30`). It also runs at startup when the last successful `sync_run` is older than 24 h. A run takes about 30 minutes, most of it Yahoo, and finishes well before the 03:00 overnight backfill and the 04:00 premarket.
@@ -108,7 +160,12 @@ A Massive ticker with no composite FIGI (some new listings and ETFs) falls back 
   3. **Indexes:** their own transaction.
 
   A failed later phase never rolls back an earlier one, as in `fin sync`. Each run writes a `sync_run` row.
-- **Dry run.** `marketstore tool refdata sync --dry-run` runs the same plan against the configured database, prints it, and writes nothing (not even `sync_run`). That is the review step before a first real run.
+- **Dry run.** `marketstore tool refdata sync --dry-run` runs the same plan against the configured database, prints it, and writes nothing (not even `sync_run`). That is the review step before a first real run. If the database's schema is older than the binary's, it stops with an error naming both versions and does not migrate.
+- **Supported types.** These are the Massive ticker types that `fin sync` maps today (`MODEL_TICKER_TYPES` in `fin/cli/sync.py`):
+  - equity: CS, OS, PFD;
+  - bond: BOND, AGEN, EQLK, SP;
+  - etf: ETF, ETN, ETS, ETV, FUND, BASKET;
+  - adr: ADRC, ADRP, GDR, NYRS.
 
 ### D7. The vendor-response check replaces the percentage cap
 
@@ -125,7 +182,6 @@ The classification phase keeps its own guard: it skips, writing nothing, when Ya
 ```yaml
 sql:
   dsn: "postgres://marketstore:...@localhost:5432/fa_techan"
-  mode: master            # master | reader (replicas)
   sync:
     enabled: true
     time: "01:30"
@@ -135,23 +191,27 @@ sql:
     alpaca_api_secret: ...
 ```
 
-- **Typed API.** `refdata` exposes `Universe()` (a snapshot), `SubscribeUniverse()` (a channel of add/remove deltas), `Classifications()`, and `Coverage` (read and write for the massive plugin). Plugins import `refdata` and get the process-wide instance from `internal/di`.
-- **No SQL in config.** The removed keys (proposal, BREAKING) fail startup with an error that names the key and its replacement, the same style as `backfill_adjusted` in `massive/raw-bars`.
+- **No `mode` key.** Master or reader follows `replication.master_host` (`IsReplica()`), so the two settings cannot disagree.
+- **Typed API.** `refdata` exposes `Universe()` (a snapshot), `SubscribeUniverse()` (a channel of add/remove deltas), `Classifications()`, and `Coverage` (read and write for the massive plugin). Each universe entry carries the security id, the ticker and `first_listed`, which is what `SymbolInfo` holds today.
+- **Process-wide instance.** Startup opens it, and `internal/di` wires it. Plugins get it from the public `refdata.Default()`, which returns nil when `refdata` is disabled. `marketstore-watchlists` is a separate module, so it cannot import `internal/di`. A plugin shares the host's package state (see Context), so `Default()` returns the host's instance.
+- **Backfill commands.** `backfill/flatfiles/cmd` and `backfill/rest/cmd` already parse the whole `mkts.yml`. They open their own instance from its `sql:` section with `refdata.Open`, check the schema version, never migrate, and use `Universe()` and `Coverage` instead of `FetchSymbolsFromDB` and `sync_queries`.
+- **No SQL in config.** The removed keys (proposal, BREAKING) fail startup, and fail the backfill commands, with an error that names the key and its replacement, the same style as `backfill_adjusted` in `massive/raw-bars`.
 - **Without `sql:`,** `refdata` is disabled. The massive plugin then uses its static `symbols` list, and the aggregates are empty, as today without a DSN.
 
 ### D9. Live universe changes on the master
 
-The massive plugin subscribes to universe deltas:
-- **Added tickers:** `AddTickers` on the live WebSocket connection, and a backfill request from `query_start`.
-- **Removed tickers:** `RemoveTickers`. Their stored bars are kept.
+The massive plugin subscribes to universe deltas. The 01:30 sync normally finishes while the connection is down for the night, so a delta first updates the plugin's own symbol set:
+- **Its symbol set.** The `SymbolInfos` and stream topics change under a lock. The 03:00 overnight backfill and the 03:58 connect read this set, so an added ticker is backfilled and streamed from then on, and a removed one is not.
+- **The live connection, when there is one.** It gets `AddTickers` for added tickers, plus a backfill request from `query_start` (or `first_listed`, if that is later). It gets `RemoveTickers` for removed tickers. That happens when a sync runs during extended hours, for example the stale-at-startup run.
+- **Removed tickers** keep their stored bars.
 
-No restart or reconnect is needed, and the 03:58 reconnect continues as before. Split ingestion (`massive/split-ingestion`) tracks the same set.
+No restart or reconnect is needed. Split ingestion (`massive/split-ingestion`) tracks the same set.
 
 ### D10. Replicas read `market` as `market_reader`
 
-- **What runs.** A replica runs `refdata` in `mode: reader`, against the master's database: no migrations and no sync.
+- **What runs.** A replica (an instance with `replication.master_host`) runs `refdata` as a reader, against the master's database: no migrations and no sync.
 - **What it reads.** Classifications, for the aggregates, with the existing hourly reload and backoff.
-- **`docs/replication/replica-postgres.md`** changes: `sector_reader` becomes `market_reader`, with `GRANT SELECT ON ALL TABLES IN SCHEMA market` plus default privileges so new tables are covered, and the config becomes one `sql:` section.
+- **`docs/replication/replica-postgres.md`** changes: `sector_reader` becomes `market_reader`, created by the bootstrap and granted by `00001_adopt` (D1), and the config becomes one `sql:` section.
 
 ### D11. Python ORM: one registry, read-only market mapping, contract test
 
@@ -177,10 +237,10 @@ This replaces the current stitched setup, and corrects the shared-table, branch-
 
 ### D13. `user` identity in `fin`, authentication in `web`
 
-- **`fin.user`:** `id` (UUID, as fastapi-users uses today), `email` (unique), `display_name`, `created_at`.
+- **`fin.user`:** `id` (integer, as fa-techan's `SQLAlchemyBaseUserTable[int]` uses today, ids preserved), `email` (unique), `display_name`, `created_at`.
 - **`web.user_auth`:** `user_id` (PK, FK `fin.user`), `hashed_password`, `is_active`, `is_superuser`, `is_verified`.
 - **One model for fastapi-users.** `fa-techan`'s `User` subclasses `fin`'s `User` with joined-table inheritance over `web.user_auth`, so fastapi-users still sees one model with every field it expects.
-- **Elsewhere in `web`:** `access_token` and `oauth_account` reference `fin.user`.
+- **Elsewhere in `web`:** `access_token` references `fin.user`. fa-techan has no OAuth table today.
 - **Ownership.** Watchlists, portfolios and positions reference `fin.user`, so a headless script can create a user's curated watchlist, and the webapp adds only the ability to log in as that user.
 
 *Alternative:* keep `user` in `web` and use an unconstrained `owner_id` in `fin`. That loses referential integrity on every user-owned row.
@@ -188,7 +248,9 @@ This replaces the current stitched setup, and corrects the shared-table, branch-
 ## Risks / Trade-offs
 
 - **[Yahoo's crumb handshake changes, and there is no yfinance to absorb it in Go]** → The handshake lives in one small client with a recorded-response test. A Yahoo outage only skips classification (D7), and the previous classification stays in place.
-- **[Porting the sync to Go loses `fin sync`'s verified behaviour]** → Parity test: run both against copies of the same database snapshot, and require identical universes and classifications before `fin sync` is retired.
+- **[Porting the sync to Go loses `fin sync`'s verified behaviour]** → Parity test: restore the pre-cut-over dump twice. Run `fin sync` on one copy, still in the old layout. Migrate the other copy and run the Go sync on it. Then require identical universes and classifications before `fin sync` is removed.
+- **[The universe is frozen from the cut-over until the Go sync ships]** → Accepted, to keep the cut-over to one weekend. At the cut-over `fin sync` is disabled: it targets the old tables, and the grants would reject its writes anyway. While the universe is frozen, delisted tickers stream nothing and cost nothing, and new listings are missed until the first Go sync, whose additions are backfilled from `query_start`. If the gap grows past about two weeks, the user decides whether to add tickers by hand through a `tool refdata` command.
+- **[The cut-over misses a reader of the old tables]** → Every marketstore reader is listed in Context, including the backfill commands. A removed config key fails startup, so a forgotten `mkts.yml` key fails loudly, not silently.
 - **[FIGI coverage is incomplete, so identity falls back to tickers]** → `identity_unverified` is counted per run. Phase 1 measures the FIGI coverage of the current universe and reports it before the identity rules are switched on.
 - **[A schema move breaks a running reader]** → The move runs with marketstore stopped and fa-techan stopped, on a weekend. Every reader is in this change's scope, and they switch together.
 - **[Ticker-keyed bars mix two securities after reuse]** → A non-goal here. Listing periods (D4) record when it happened, so a later change can split the series. Until then, `sync_run` counts reuse events so they are visible.
@@ -202,27 +264,27 @@ This replaces the current stitched setup, and corrects the shared-table, branch-
    - `00001_adopt` and the reshaping migrations (D3, D4).
    - The `tool refdata migrate|status` command.
    - Test both paths (fresh, and taichi's dump restored) on p1 scratch databases.
-3. **marketstore readers switch to `refdata`:** universe, coverage and classifications. Removed config keys fail startup.
-4. **`fin` and `fa-techan`:** schema-aware models, a new `fin` baseline, separate alembic envs, `user` split, junk models deleted, and the contract test.
-5. **Cut-over on taichi** (weekend, approved by the user):
+3. **marketstore readers switch to `refdata`:** universe, coverage and classifications, in the plugins and the backfill commands. Removed config keys fail startup.
+4. **`fin` and `fa-techan`:** schema-aware models, a new `fin` baseline, separate alembic envs, `user` split, junk models and tables deleted, and the contract test.
+5. **Cut-over on taichi** (this weekend, markets closed, approved by the user):
    1. Back up (`pg_dump -Fc`).
-   2. Stop marketstore and fa-techan.
-   3. Create the roles.
+   2. Stop marketstore and fa-techan, and disable any scheduled `fin sync`.
+   3. Run `refdata/bootstrap.sql` with `psql` as the superuser, then set the `marketstore` and `market_reader` passwords with `\password`.
    4. Run `marketstore tool refdata migrate`.
    5. Run the `fin`/`fa-techan` upgrades.
-   6. Update `mkts.yml` and fa-techan's `.env`.
+   6. Update `mkts.yml`: remove the SQL keys, and add `sql:` with the `marketstore` role. fa-techan's `.env` is unchanged.
    7. Start both.
    8. Compare the universe with the pre-cut-over `asset WHERE is_active AND delisted IS NULL`.
-6. **Go sync:**
+6. **Go sync** (after the cut-over; the universe is frozen until then):
    - Port it with the parity test.
    - Dry run on taichi for review.
    - Enable the daily schedule.
-   - Retire `fin sync`.
-7. **p1 (replica):** `mode: reader` with `market_reader`, once the user's network design is in place.
+   - Remove `fin sync`.
+7. **p1 (replica):** a `sql:` section with `market_reader`, once the user's network design is in place.
 
 **Rollback:**
 - Before step 5 nothing on taichi has changed.
-- During or after step 5, restore the dump into a fresh database and start the previous builds (the marketstore commit and the `fin` branch head are recorded in `notes.md` before the cut-over).
+- During or after step 5, restore the dump into a fresh database and start the previous builds (the marketstore commit and the `fin` branch head are recorded in `notes.md` before the cut-over). Restore the old `mkts.yml` too. The new roles can stay: the old builds connect as `fa_techan` and never use them.
 
 ## Open Questions
 

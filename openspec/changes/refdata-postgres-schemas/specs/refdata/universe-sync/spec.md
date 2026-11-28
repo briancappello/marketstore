@@ -5,8 +5,8 @@ Keeps the universe of tradable securities current from Massive and Alpaca every 
 ## ADDED Requirements
 
 ### Requirement: The universe is Massive and tradable on Alpaca
-The sync SHALL put in the universe every security Massive lists as active with a supported type and Alpaca reports as tradable. A security that leaves the universe SHALL be:
-- **delisted** (its listing ends) when neither Massive nor Alpaca lists its ticker;
+The sync SHALL put in the universe every security Massive lists as active with a supported type and Alpaca reports as tradable. The supported types SHALL be the ones `fin sync` maps today: CS, OS, PFD, BOND, AGEN, EQLK, SP, ETF, ETN, ETS, ETV, FUND, BASKET, ADRC, ADRP, GDR and NYRS. A security is listed by Massive when a Massive ticker is identified as that security (`refdata/securities`). It is listed by Alpaca when its open ticker is tradable there. A security that leaves the universe SHALL be:
+- **delisted** (its listing ends) when neither Massive nor Alpaca lists it;
 - **deactivated** (out of the universe, listing still open) otherwise.
 
 A deactivated security SHALL return to the universe when it is again on both. An empty database SHALL be populated by the same sync.
@@ -53,19 +53,23 @@ The sync SHALL run only on a master with sync enabled. It SHALL run daily at a c
 - **THEN** a sync starts without waiting for the scheduled time
 
 #### Scenario: Replica
-- **WHEN** an instance in `reader` mode reaches the sync time
+- **WHEN** a replica (an instance with `replication.master_host`) reaches the sync time
 - **THEN** no sync runs
 
 ### Requirement: Dry run
-`marketstore tool refdata sync --dry-run` SHALL compute the same plan as a real run and print every count and the affected tickers. It SHALL write nothing to the database.
+`marketstore tool refdata sync --dry-run` SHALL compute the same plan as a real run and print every count and the affected tickers. It SHALL write nothing to the database. When the database's schema is older than the binary's, it SHALL stop with an error naming both versions and SHALL NOT migrate.
 
 #### Scenario: Review before the first run
 - **WHEN** the dry run is run against taichi's database
 - **THEN** it prints the additions, delistings, deactivations, reactivations, renames and reuses, and the database is unchanged
 
 ### Requirement: The master ingests the new universe without a restart
-After a sync changes the universe, the master's ingest SHALL subscribe to added tickers and unsubscribe from removed ones on its live connection. It SHALL schedule a history backfill for added tickers. A removed ticker's stored data SHALL be kept.
+After a sync changes the universe, the master's ingest SHALL update the symbol set that its backfills and its next connection use. If a connection is live, it SHALL also subscribe to added tickers and unsubscribe from removed ones on that connection, and schedule a history backfill for added tickers. A removed ticker's stored data SHALL be kept.
 
-#### Scenario: New listing
-- **WHEN** the 01:30 sync adds a ticker
-- **THEN** the master streams it before 04:00 the same day without a restart, and its history is backfilled
+#### Scenario: New listing overnight
+- **WHEN** the 01:30 sync adds a ticker while the connection is down for the night
+- **THEN** the 03:00 overnight backfill covers it, and the 03:58 connection streams it, without a restart
+
+#### Scenario: New listing during extended hours
+- **WHEN** a sync adds a ticker while the connection is live
+- **THEN** the ticker is subscribed on that connection without a reconnect, and its history is backfilled

@@ -16,18 +16,26 @@ The database SHALL hold reference data in schema `market`, the `fin` library's d
 - **THEN** no `market` table has a foreign key into `fin` or `web`
 
 ### Requirement: Roles enforce ownership
-The role marketstore connects as SHALL own `market`. The role the Python stack connects as SHALL own `fin` and `web` and SHALL have only `SELECT` on `market`. A role `market_reader` SHALL have only `SELECT` on `market`, including on tables created by later migrations.
+The role marketstore connects as (`marketstore`) SHALL own `market`. The role the Python stack connects as (`fa_techan`) SHALL own `fin` and `web`. On `market`, it SHALL have only `SELECT` and `REFERENCES`. A role `market_reader` SHALL have only `SELECT` on `market`. Both grants SHALL cover tables created by later migrations. The roles SHALL be created by a bootstrap script run once as the database superuser, not by a migration. Migrations SHALL only grant.
 
 #### Scenario: Python cannot write reference data
 - **WHEN** the Python role runs `UPDATE market.security SET name = 'x'`
 - **THEN** Postgres rejects it with `permission denied`
+
+#### Scenario: Python can reference a security
+- **WHEN** a `fin` migration, run as the Python role, adds a foreign key to `market.security`
+- **THEN** the foreign key is created
+
+#### Scenario: Bootstrap on a database that already has the roles
+- **WHEN** the bootstrap script runs a second time, or on a second database in the same cluster
+- **THEN** it completes without error and changes nothing that already exists
 
 #### Scenario: A reader sees a new table
 - **WHEN** a marketstore migration adds a table to `market`
 - **THEN** `market_reader` can `SELECT` from it without a new grant
 
 ### Requirement: marketstore migrates `market` on the master
-A marketstore master configured with `sql:` SHALL apply pending `market` migrations at startup, before any plugin starts, holding a database lock so concurrent starts cannot apply a migration twice. The same migrations SHALL be available as `marketstore tool refdata migrate`, and `marketstore tool refdata status` SHALL print the applied and pending versions. A marketstore in `reader` mode SHALL NOT migrate. It SHALL log an error naming both versions when the database's schema version is older than the one it requires.
+A marketstore master configured with `sql:` SHALL apply pending `market` migrations at startup, before any plugin starts, holding a database lock so concurrent starts cannot apply a migration twice. The same migrations SHALL be available as `marketstore tool refdata migrate`, and `marketstore tool refdata status` SHALL print the applied and pending versions. The master SHALL be the instance without `replication.master_host`. A replica (an instance with `replication.master_host`) SHALL NOT migrate, and the massive backfill commands SHALL NOT migrate either. They SHALL log an error naming both versions when the database's schema version is older than the one they require.
 
 #### Scenario: Fresh database
 - **WHEN** a master starts against a database with no `market` schema and no reference tables
@@ -38,15 +46,19 @@ A marketstore master configured with `sql:` SHALL apply pending `market` migrati
 - **THEN** the tables are moved into `market` with their rows and ids unchanged, and the result has the same schema as the fresh path
 
 #### Scenario: Replica against an older schema
-- **WHEN** a `reader` instance starts and the database's `market` version is older than it requires
+- **WHEN** a replica starts and the database's `market` version is older than it requires
 - **THEN** it logs an error naming both versions and does not change the schema
 
 ### Requirement: One `sql:` configuration
-marketstore SHALL take its Postgres connection from one top-level `sql:` section with a `dsn` and a `mode` (`master` or `reader`). Plugins SHALL obtain reference data through marketstore, not through their own DSNs or configured SQL. Startup SHALL fail, with an error naming the key and its replacement, when the configuration contains `symbols_dsn`, `symbols_query` or `sync_queries` in the massive plugin, or `dsn` or `query` in a watchlist aggregate's `strategy_config`. Without `sql:`, marketstore SHALL start with reference data disabled.
+marketstore SHALL take its Postgres connection from one top-level `sql:` section with a `dsn`. Master or replica SHALL follow `replication.master_host`; `sql:` SHALL NOT have its own mode. Plugins and the massive backfill commands SHALL obtain reference data through marketstore's `refdata` package, not through their own DSNs or configured SQL. Startup, and each backfill command, SHALL fail with an error naming the key and its replacement when the configuration contains `symbols_dsn`, `symbols_query` or `sync_queries` in the massive plugin, or `dsn` or `query` in a watchlist aggregate's `strategy_config`. Without `sql:`, marketstore SHALL start with reference data disabled.
 
 #### Scenario: Removed key
 - **WHEN** `mkts.yml` contains `symbols_query` in the massive plugin's config
 - **THEN** startup fails with an error that names `symbols_query` and the `sql:` section
+
+#### Scenario: Backfill command with a removed key
+- **WHEN** the flat-files backfill command reads a `mkts.yml` whose massive plugin config contains `sync_queries`
+- **THEN** it exits with an error that names `sync_queries` and the `sql:` section
 
 #### Scenario: No Postgres configured
 - **WHEN** `mkts.yml` has no `sql:` section

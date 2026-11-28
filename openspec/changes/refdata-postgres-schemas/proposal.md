@@ -21,17 +21,19 @@ Rewriting `fin sync` (2026-11-28) made all of this visible. This change fixes th
 - **The symbol sync moves into marketstore, in Go.** It covers the universe (Massive ∩ tradable on Alpaca), delisting and deactivation, classification (Yahoo scheme, with SIC and Nasdaq-industry inference) and index memberships. It runs daily before premarket, and the master swaps its in-process universe afterwards, with no restart.
 - **The percentage delisting cap is replaced** by a check on the vendor responses themselves: abort when a vendor list is far smaller than the current universe.
 - **Postgres becomes a first-class marketstore dependency.** One core `sql:` configuration and a `refdata` package give typed access to plugins.
-  - **BREAKING:** `symbols_dsn`, `symbols_query`, `sync_queries` and the watchlist aggregates' `dsn`/`query` keys are removed from `mkts.yml`. Queries become code.
+  - **BREAKING:** `symbols_dsn`, `symbols_query`, `sync_queries` and the watchlist aggregates' `dsn`/`query` keys are removed from `mkts.yml`. Queries become code. The massive backfill commands read the same `sql:` section.
+  - Master or replica is not configured again under `sql:`. It follows `replication.master_host`, as it does today.
   - Postgres stays optional for deployments that enable no feature needing it.
 - **Database roles:**
-  - marketstore's role owns `market`.
-  - The Python role owns `fin` and `web`, and has read-only access to `market`.
+  - A new `marketstore` role owns `market`. Today marketstore connects as `fa_techan`.
+  - The existing `fa_techan` role (the Python role) owns `fin` and `web`. On `market` it has `SELECT`, plus `REFERENCES` so that its foreign keys can point there.
   - `market_reader` serves replicas and other read-only consumers. It replaces the documented `sector_reader`.
+  - A bootstrap script, run once as the superuser, creates the roles. The migrations only grant.
 - **Python side (`fin` and `fa-techan` repositories):**
   - `fin` keeps the domain models and is usable headless.
   - `user` (identity only) moves into `fin`; authentication stays in `fa-techan`.
   - `fa-techan` extends `fin` only by adding tables that reference it.
-  - Two alembic branches (`fin`, `web`) with explicit `depends_on`.
+  - Two alembic environments (`fin`, `web`), each with its own version table. A `web` revision declares the `fin` revision it needs.
   - Market tables are mapped read-only in `fin` and checked by a contract test against marketstore's migrations.
 - **Removals:**
   - The `IntradayBar`, `DataItem`, `DataItemVendor` and `Stats` models and their admin views.
@@ -53,10 +55,12 @@ Rewriting `fin sync` (2026-11-28) made all of this visible. This change fixes th
 
 - **marketstore:**
   - A new core `refdata/` package with embedded migrations and the Go sync (Massive, Alpaca, Yahoo, Wikipedia and Nasdaq screener clients).
-  - `contrib/massive` (universe, coverage) and `contrib/watchlist` and the `marketstore-watchlists` plugin (sector and industry mappings) switch to `refdata`.
-  - `utils` gains the `sql:` config; `internal/di` wires it.
+  - `contrib/massive` (universe, coverage), its backfill commands (`backfill/flatfiles/cmd`, `backfill/rest/cmd`) and the `marketstore-watchlists` plugin (sector and industry mappings) switch to `refdata`.
+  - `utils` gains the `sql:` config; `internal/di` wires it. Plugins get the instance from the public `refdata.Default()`, because `marketstore-watchlists` is a separate module and cannot import `internal/`.
+  - `refdata/bootstrap.sql`: roles, schema ownership and table ownership, run once as the superuser.
   - New dependency: a Postgres driver in core (`pgx`, already used by `contrib/massive`).
-- **Config (BREAKING):** taichi's and p1's `mkts.yml` lose the SQL keys and gain `sql:`. Replica docs (`docs/replication/replica-postgres.md`) are updated for `market_reader`.
+- **Config (BREAKING):** taichi's and p1's `mkts.yml` lose the SQL keys and gain `sql:`. Replica docs (`docs/replication/replica-postgres.md`) are updated for `market_reader`. fa-techan's `.env` is unchanged, because it keeps the `fa_techan` role.
 - **Data:** existing tables move into `market` with `ALTER TABLE ... SET SCHEMA`. Ids are preserved, because backfill coverage is keyed by them. Ticker reuse needs a one-off backfill of FIGI/CIK from Massive.
-- **`fin` repository:** the models are split by schema, `user` moves in, a read-only `market` mapping is added, the alembic branch is labelled `fin`, junk models are deleted, and `fin sync` is retired.
-- **`fa-techan` repository:** auth tables move to `web` referencing `fin.user`, the alembic branch is labelled `web` with `depends_on`, and the admin views for market tables become read-only.
+- **Universe frozen between cut-over and the Go sync.** After the cut-over, `fin sync` cannot write `market`, and the Go sync ships later. Until then the universe does not change: new listings are not ingested, and delisted tickers stream nothing.
+- **`fin` repository:** the models are split by schema, `user` moves in, a read-only `market` mapping is added, `fin` gets its own alembic environment, junk models and their tables are deleted, and `fin sync` is disabled at the cut-over and removed after the Go sync.
+- **`fa-techan` repository:** auth tables move to `web` referencing `fin.user`, `fa-techan` gets its own alembic environment that upgrades `fin` first, and the admin views for market tables become read-only.

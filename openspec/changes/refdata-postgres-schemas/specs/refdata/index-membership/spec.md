@@ -9,7 +9,7 @@ The sync SHALL maintain the memberships of the Dow Jones Industrial, Transportat
 
 #### Scenario: All indexes load
 - **WHEN** the sources are reachable
-- **THEN** the run records 30, 20, 15, about 100 and about 500 members for the five indexes respectively
+- **THEN** the run records 30 members for the Industrial Average, 20 for the Transportation Average, 15 for the Utility Average, 100 to 102 for the NASDAQ-100 and 500 to 505 for the S&P 500 (indexes with several share classes list more tickers than companies)
 
 ### Requirement: Memberships have periods
 A membership SHALL record when the security joined and, once it leaves, when it left. A security that leaves an index SHALL keep its past membership.

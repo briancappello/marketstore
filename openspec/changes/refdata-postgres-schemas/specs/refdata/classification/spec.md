@@ -5,7 +5,7 @@ Classifies every equity in the universe by sector and industry in one consistent
 ## ADDED Requirements
 
 ### Requirement: Yahoo's scheme with inferred fallbacks
-Every equity in the universe SHALL be classified in Yahoo's sector and industry scheme. When Yahoo has no sector for an equity, the sector SHALL be inferred from its SEC SIC code; failing that, from its Nasdaq screener industry; failing that, it SHALL be unclassified. Each classification SHALL record its source (`yahoo`, `inferred_sic`, `inferred_nasdaq`) and the SIC code when known.
+In this capability, "equity" means a security of kind `equity` or `adr`; both carry a sector and an industry today. Every equity in the universe SHALL be classified in Yahoo's sector and industry scheme. When Yahoo has no sector for an equity, the sector SHALL be inferred from its SEC SIC code; failing that, from its Nasdaq screener industry; failing that, it SHALL be unclassified. Each classification SHALL record its source (`yahoo`, `inferred_sic`, `inferred_nasdaq`) and the SIC code when known.
 
 #### Scenario: Yahoo answers
 - **WHEN** Yahoo reports a sector and industry for an equity
@@ -30,8 +30,12 @@ A Yahoo answer younger than 20 hours SHALL be reused instead of fetched again, s
 - **THEN** it fetches only the equities it had not reached
 
 ### Requirement: Unused sectors and industries are removed
-After classification, sectors and industries that no classification refers to SHALL be removed. Delisted equities whose classification predates the scheme SHALL have it cleared.
+After classification, sectors and industries that no classification refers to SHALL be removed. An equity outside the universe whose classification has no source (it was set before sources were recorded, by another scheme) SHALL have it cleared, so that the other scheme's sectors do not stay alive next to Yahoo's.
 
 #### Scenario: An industry nobody uses any more
 - **WHEN** the last equity in an industry is reclassified
 - **THEN** that industry no longer exists after the run
+
+#### Scenario: A delisted equity from the old scheme
+- **WHEN** a delisted equity has a sector but no classification source
+- **THEN** its sector and industry are cleared, and a sector used only by it no longer exists after the run
