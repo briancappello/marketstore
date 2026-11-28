@@ -191,3 +191,15 @@ These two land together, because they share the helpers that were removed.
 ## 3.3 Split ingestion follows the universe (2026-11-28)
 
 `trackedSymbols` reads the locked snapshot (3.2), so each split sync covers the universe of that moment. The test `TestSyncSplitsCoversASymbolTheUniverseAdded` checks the spec scenario: NEWCO's split is not written while NEWCO is outside the universe, and after a delta adds it the next sync writes it, with no restart.
+
+## 3.4 The sector and industry aggregates (2026-11-28)
+
+`marketstore-watchlists` `5eb5ea2`.
+
+- **The loaders** read `refdata.Default().Classifications()` behind a one-method interface, keeping the background reload and backoff. Without reference data, the aggregates are empty. `lib/pq` and the `dsn` and `query` keys are gone.
+- **`go.mod` tidied** to the host's versions (`klauspost/compress` 1.18.0 and the rest). `go.work.sum` was already modified before this work and is not part of the commit.
+- **Live check, the real binary and the real plugin.** Both were built into `/tmp/opencode` with the Makefile's flags (`-tags netgo -trimpath`), not into the repo: p1 starts from the repo's binary. Against a bootstrapped and migrated copy of taichi's dump:
+  - `[sector_aggregate] loaded 6126 mappings` and `[industry_aggregate] loaded 5957 mappings`.
+  - The same database gives 6,126 universe equities with a sector and 5,957 with an industry by direct SQL.
+  
+  So the plugin shares the host's `refdata.Default()`.
