@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 type Store struct {
 	pool    *pgxpool.Pool
 	replica bool
+
+	universe  universeState
+	refreshMu sync.Mutex // one Refresh at a time
 }
 
 // connectTimeout bounds the first connection and the migration at startup.

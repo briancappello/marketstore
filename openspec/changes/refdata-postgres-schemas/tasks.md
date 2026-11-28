@@ -31,7 +31,7 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
 ## 2. `sql:` configuration and the `refdata` API (marketstore)
 
 - [x] 2.1 Parse the `sql:` section (`dsn`, `sync.*`) in `utils`. Open a process-wide `refdata` instance at startup, wire it through `internal/di`, and expose it as `refdata.Default()`. Master or replica follows `replication.master_host`. A master migrates before plugins start; a replica checks the version only. Verify with tests: without `sql:`, startup succeeds and `Default()` is nil; a replica against an older schema logs both versions and does not migrate.
-- [ ] 2.2 `Universe()` (id, ticker, `first_listed`), `SubscribeUniverse()`, `Classifications()` and `Coverage`, with tests against a throwaway Postgres. Verify that a universe change is delivered to subscribers as an add/remove delta.
+- [x] 2.2 `Universe()` (id, ticker, `first_listed`), `SubscribeUniverse()`, `Classifications()` and `Coverage`, with tests against a throwaway Postgres. Verify that a universe change is delivered to subscribers as an add/remove delta.
 - [ ] 2.3 Errors for the removed keys (`symbols_dsn`, `symbols_query`, `sync_queries`; aggregate `dsn`/`query`), at startup and in both backfill commands. Verify with one config test per key, asserting the error names the key and `sql:`.
 
 ## 3. Readers switch to `refdata` (marketstore, marketstore-watchlists)

@@ -134,3 +134,12 @@ Tests in `refdata/grants_test.go`, run as each role through `SET ROLE`:
   - The log shows `[refdata] applied migrations [1 2 3 4] to schema market`, and the universe has 12,016 rows.
   - With an unreachable DSN, the binary exits 1 with `open reference data (sql.dsn): connect to the reference data: ...`.
 - **Decision (D8):** the master fails startup when it cannot open or migrate the reference data. taichi's unit restarts it every 5 s. A replica logs a version mismatch and starts.
+
+## 2.2 The `refdata` API (2026-11-28)
+
+- **`Universe()`** reads `market.universe`: id, ticker, `first_listed` as a UTC date, kind.
+- **`Refresh()`** re-reads it, diffs it by ticker and security id, and sends any non-empty delta to every `SubscribeUniverse()` channel. A rename shows up as the old ticker removed and the new one added, with the same id. The first read only records the universe. Deltas are never dropped: the send blocks until the subscriber reads, or the context ends. The sync will call it after committing; a periodic call also catches changes made by hand.
+- **`Classifications()`** returns every universe **equity** with its sector and industry names, empty when it has none, as the aggregates' queries did. ADRs are excluded, as before.
+- **`Coverage(vendor)`** has `Read`, `ExtendOldest` (`LEAST`) and `ExtendNewest` (`GREATEST`) for the keys `1Min` (`minutely_*`) and `1D` (`daily_*`), the two that taichi's `sync_queries` configure. Other keys fail with `ErrNoCoverageColumns`; `Tracks(key)` tells a caller in advance.
+  - **Upsert, where the old queries only updated:** `fin sync` created each coverage row, and the Go sync must not depend on that.
+- **Tests:** all pass, also with `-race`.

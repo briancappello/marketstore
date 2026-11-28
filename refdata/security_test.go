@@ -15,6 +15,13 @@ import (
 // with one market to attach securities to.
 func migrated(t *testing.T) *sql.DB {
 	t.Helper()
+	_, db := migratedDSN(t)
+	return db
+}
+
+// migratedDSN is migrated, with the owner's DSN.
+func migratedDSN(t *testing.T) (string, *sql.DB) {
+	t.Helper()
 	dsn := refdatatest.NewDatabase(t)
 	roles(t, refdatatest.Open(t, dsn))
 	require.NoError(t, bootstrapAndMigrate(t, dsn))
@@ -25,7 +32,7 @@ func migrated(t *testing.T) *sql.DB {
 		INSERT INTO market.exchange (id, abbrev, name) VALUES (1, 'NYSE', 'New York Stock Exchange');
 		INSERT INTO market.market (id, abbrev, name, country_id, exchange_id) VALUES (1, 'NYSE', 'NYSE', 1, 1);`)
 	require.NoError(t, err)
-	return db
+	return refdatatest.AsRole(t, dsn, refdata.OwnerRole), db
 }
 
 func security(t *testing.T, db *sql.DB, id int, kind string, inUniverse bool) {
