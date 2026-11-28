@@ -60,3 +60,13 @@ The 1,325 universe tickers without a Massive FIGI were looked up in OpenFIGI's m
   - Two concurrent `CREATE SCHEMA IF NOT EXISTS` collide on the catalog's unique index, so the creation now takes a transaction-scoped advisory lock.
   - Inside that lock, `to_regnamespace()` still missed a schema another session had just created. It reads the catalog cache, which an advisory lock does not refresh. The lookup queries `pg_namespace` instead.
 - **Also:** `CREATE SCHEMA IF NOT EXISTS` checks the database's `CREATE` privilege before it checks existence. The runner therefore looks the schema up first, so a role without that privilege (taichi's `marketstore`, once the bootstrap has created the schema) can still migrate.
+
+## 1.2 Bootstrap (2026-11-28)
+
+- **Test superuser on p1:** `refdata_test`, created by the user, for throwaway databases and the rehearsal only. `REFDATA_TEST_DSN=postgres://refdata_test:...@127.0.0.1:5432/postgres?sslmode=disable`. Tests act as `marketstore`, `market_reader` or `fa_techan` through `SET ROLE` (`refdatatest.AsRole`), so none of those roles needs a password on p1.
+- **On a copy of taichi's dump** (`refdata_scratch`), `psql -f refdata/bootstrap.sql` ran twice with exit 0 both times:
+  - All 18 reference tables and their 10 sequences are owned by `marketstore`, and schema `market` is too.
+  - The 17 other tables (`fin`'s, `fa-techan`'s, the junk and `alembic_version`) stay with `fa_techan`.
+  - Rows are unchanged.
+- **Dependencies checked first:** every `public` sequence is owned by a column, so it moves with its table. The one custom type, the `freq` enum, is used only by `stats` (junk, dropped by `fin`).
+- **Mutation check:** `TestMigrateAsTheOwnerAfterBootstrap` fails with `permission denied for database` when the runner issues `CREATE SCHEMA IF NOT EXISTS` unconditionally, and passes with the existence check.

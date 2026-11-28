@@ -69,6 +69,33 @@ func NewDatabase(t testing.TB) string {
 	return u.String()
 }
 
+// AsRole returns dsn with the session's role set to role, so a superuser DSN
+// can act as a role that has no password.
+func AsRole(t testing.TB, dsn, role string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("options", "-c role="+role)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// EnsureRole creates a NOLOGIN role if the cluster has none of that name.
+// Roles are cluster-wide, so it is not dropped afterwards.
+func EnsureRole(t testing.TB, db *sql.DB, role string) {
+	t.Helper()
+	_, err := db.Exec(`DO $$ BEGIN
+		CREATE ROLE ` + pgx.Identifier{role}.Sanitize() + ` NOLOGIN;
+	EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+	END $$`)
+	if err != nil {
+		t.Fatalf("ensure role %s: %v", role, err)
+	}
+}
+
 // Open opens dsn with database/sql and closes it when the test ends.
 func Open(t testing.TB, dsn string) *sql.DB {
 	t.Helper()
