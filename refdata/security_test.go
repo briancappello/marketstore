@@ -67,7 +67,7 @@ func TestOneSecurityCannotHoldTwoOpenTickers(t *testing.T) {
 	assert.Contains(t, err.Error(), "ux_security_listing_open_security")
 
 	// Past (ended) listings beside the open one are allowed: its history.
-	require.NoError(t, listing(db, 1, "FB-OLD", "2012-05-18"))
+	require.NoError(t, listing(db, 1, "FB-OLD", "2021-05-18"))
 }
 
 func TestTheUniverseIsOpenListingsOfSecuritiesInTheUniverse(t *testing.T) {
