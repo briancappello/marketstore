@@ -315,3 +315,29 @@ func TestARunEndsAtItsMaxDuration(t *testing.T) {
 	_, err = r.Run(ctx, false)
 	assert.NoError(t, err, "the lock was released")
 }
+
+// The 01:30 New York run happens at 23:30 the day before on a host in
+// Denver (taichi). Listings and memberships carry New York's date.
+func TestTheSyncDatesChangesInNewYork(t *testing.T) {
+	denver, err := time.LoadLocation("America/Denver")
+	require.NoError(t, err)
+	now := time.Date(2026, 11, 30, 23, 30, 0, 0, denver) // 2026-12-01 01:30 in New York
+	assert.Equal(t, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), syncDate(now))
+	assert.Equal(t, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), syncDate(now.UTC()), "whatever the host's zone")
+
+	_, p := runDB(t)
+	ctx := context.Background()
+	r := runner(p, bothFound)
+	r.Now = func() time.Time { return now }
+	rep, err := r.Run(ctx, false)
+	require.NoError(t, err)
+	require.Empty(t, rep.Errors)
+
+	var day string
+	require.NoError(t, p.QueryRow(ctx, `SELECT valid_to::text FROM market.security_listing WHERE ticker = 'GONE'`).Scan(&day))
+	assert.Equal(t, "2026-12-01", day, "the delisting")
+	require.NoError(t, p.QueryRow(ctx, `SELECT valid_from::text FROM market.security_listing WHERE ticker = 'NEWCO'`).Scan(&day))
+	assert.Equal(t, "2026-12-01", day, "the new listing")
+	require.NoError(t, p.QueryRow(ctx, `SELECT min(valid_from)::text FROM market.index_membership`).Scan(&day))
+	assert.Equal(t, "2026-12-01", day, "the index membership")
+}

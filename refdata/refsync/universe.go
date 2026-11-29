@@ -89,12 +89,12 @@ type UniverseInput struct {
 	Now        time.Time
 }
 
-// ApplyUniverse writes the plan in tx. Listings end on the sync date and new
-// ones start on it. It returns the counts to record, which add to the plan's.
+// ApplyUniverse writes the plan in tx. Listings end on the sync date (New
+// York's) and new ones start on it. It returns the counts to record, which add to the plan's.
 func ApplyUniverse(ctx context.Context, tx pgx.Tx, in UniverseInput) (map[string]int, []string, error) {
 	p := in.Plan
 	counts := map[string]int{}
-	day := time.Date(in.Now.Year(), in.Now.Month(), in.Now.Day(), 0, 0, 0, 0, time.UTC)
+	day := syncDate(in.Now)
 
 	// 1. End listings first, so the open-ticker and open-security indexes
 	// accept the renames and new listings (also chains: A to B, B to C).

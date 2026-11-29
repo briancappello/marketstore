@@ -20,6 +20,15 @@ func mustLoad(name string) *time.Location {
 	return loc
 }
 
+// syncDate is the calendar date of now in America/New_York, at midnight UTC
+// as Postgres dates are read and written. Listings and index memberships
+// start and end on it. It is the market's date, not the host's: a host in
+// Denver would date the 01:30 New York run the day before.
+func syncDate(now time.Time) time.Time {
+	ny := now.In(newYork)
+	return time.Date(ny.Year(), ny.Month(), ny.Day(), 0, 0, 0, 0, time.UTC)
+}
+
 // staleAfter: at startup, a sync runs when the last successful one is older.
 const staleAfter = 24 * time.Hour
 

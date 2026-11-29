@@ -32,11 +32,13 @@ const minIndexShare = 0.5
 // refdata/index-membership). Each index is fetched and written on its own: a
 // failing source leaves its index unchanged and the others still sync.
 //
+// Memberships start and end on today's date in New York.
+//
 // A dry run reports the same changes in a read-only transaction.
 func SyncIndexes(ctx context.Context, pool *pgxpool.Pool, sources []vendors.IndexSource, today time.Time,
 	dry bool,
 ) []IndexReport {
-	day := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
+	day := syncDate(today)
 	out := make([]IndexReport, 0, len(sources))
 	for _, src := range sources {
 		rep := IndexReport{Ticker: src.Ticker}
