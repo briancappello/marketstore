@@ -24,7 +24,7 @@ func TestOpenOnTheMasterMigrates(t *testing.T) {
 	dsn := refdatatest.NewDatabase(t)
 	db := refdatatest.Open(t, dsn)
 	roles(t, db)
-	_, err := db.Exec(refdata.BootstrapSQL)
+	err := refdatatest.Bootstrap(t, db)
 	require.NoError(t, err)
 
 	s, err := refdata.Open(context.Background(), refdatatest.AsRole(t, dsn, refdata.OwnerRole), false)
@@ -38,7 +38,7 @@ func TestOpenOnAReplicaNeverMigrates(t *testing.T) {
 	dsn := refdatatest.NewDatabase(t)
 	db := refdatatest.Open(t, dsn)
 	roles(t, db)
-	_, err := db.Exec(refdata.BootstrapSQL)
+	err := refdatatest.Bootstrap(t, db)
 	require.NoError(t, err)
 	owner := refdatatest.Open(t, refdatatest.AsRole(t, dsn, refdata.OwnerRole))
 	older := refdata.LatestVersion() - 1

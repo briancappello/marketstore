@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -114,17 +115,63 @@ func Open(t testing.TB, dsn string) *sql.DB {
 // It needs a superuser EnvDSN: the bootstrap creates roles.
 func NewMigratedDatabase(t testing.TB) string {
 	t.Helper()
+	_, owner := NewMigrated(t)
+	return owner
+}
+
+// NewMigrated is NewMigratedDatabase, also returning the superuser's DSN of
+// the database (for pg_dump, say).
+func NewMigrated(t testing.TB) (admin, owner string) {
+	t.Helper()
 	dsn := NewDatabase(t)
 	db := Open(t, dsn)
 	for _, r := range []string{refdata.OwnerRole, refdata.ReaderRole, refdata.AppRole} {
 		EnsureRole(t, db, r)
 	}
-	if _, err := db.Exec(refdata.BootstrapSQL); err != nil {
+	if err := Bootstrap(t, db); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	owner := AsRole(t, dsn, refdata.OwnerRole)
+	owner = AsRole(t, dsn, refdata.OwnerRole)
 	if _, err := refdata.Migrate(context.Background(), Open(t, owner)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return owner
+	return dsn, owner
+}
+
+// rolesLockKey serializes the tests' changes to the cluster-wide roles.
+const rolesLockKey = 0x7265_6664_7465_7374 // "refdtest"
+
+// LockRoles holds a cluster-wide lock until the returned function is called
+// (or the test ends). Roles are shared by every database, so two packages'
+// tests bootstrapping at once collide on the role rows ("tuple concurrently
+// updated") when one of them changes a role. Advisory locks are per
+// database, so the lock is taken in EnvDSN's database, which every test
+// process shares.
+func LockRoles(t testing.TB) func() {
+	t.Helper()
+	conn, err := pgx.Connect(context.Background(), os.Getenv(EnvDSN))
+	if err != nil {
+		t.Fatalf("lock roles: %v", err)
+	}
+	if _, err := conn.Exec(context.Background(), "SELECT pg_advisory_lock($1)", rolesLockKey); err != nil {
+		conn.Close(context.Background())
+		t.Fatalf("lock roles: %v", err)
+	}
+	var once sync.Once
+	unlock := func() {
+		once.Do(func() {
+			_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", rolesLockKey)
+			conn.Close(context.Background())
+		})
+	}
+	t.Cleanup(unlock)
+	return unlock
+}
+
+// Bootstrap runs refdata/bootstrap.sql on db under LockRoles.
+func Bootstrap(t testing.TB, db *sql.DB) error {
+	t.Helper()
+	defer LockRoles(t)()
+	_, err := db.Exec(refdata.BootstrapSQL)
+	return err
 }

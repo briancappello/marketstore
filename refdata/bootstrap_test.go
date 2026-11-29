@@ -43,11 +43,15 @@ func TestBootstrapIsIdempotentAndHandsOverTheReferenceTables(t *testing.T) {
 	// A role that exists without LOGIN (as refdatatest.EnsureRole creates
 	// them) gets it.
 	refdatatest.EnsureRole(t, db, refdata.ReaderRole)
+	unlock := refdatatest.LockRoles(t)
 	_, err := db.Exec("ALTER ROLE " + refdata.ReaderRole + " NOLOGIN")
+	require.NoError(t, err)
+	_, err = db.Exec(refdata.BootstrapSQL) // under the lock: no other test sees NOLOGIN
+	unlock()
 	require.NoError(t, err)
 
 	for run := 1; run <= 2; run++ {
-		_, err = db.Exec(refdata.BootstrapSQL)
+		err = refdatatest.Bootstrap(t, db)
 		require.NoError(t, err, "run %d", run)
 	}
 
@@ -74,7 +78,7 @@ func TestMigrateAsTheOwnerAfterBootstrap(t *testing.T) {
 	dsn := refdatatest.NewDatabase(t)
 	db := refdatatest.Open(t, dsn)
 	legacyTables(t, db)
-	_, err := db.Exec(refdata.BootstrapSQL)
+	err := refdatatest.Bootstrap(t, db)
 	require.NoError(t, err)
 	_, err = db.Exec("REVOKE CREATE ON DATABASE " + dbName(t, db) + " FROM PUBLIC")
 	require.NoError(t, err)

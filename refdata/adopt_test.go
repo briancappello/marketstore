@@ -58,7 +58,7 @@ var inPublic = strings.NewReplacer(" market.", " public.", "(market.", "(public.
 func bootstrapAndMigrate(t *testing.T, dsn string) error {
 	t.Helper()
 	db := refdatatest.Open(t, dsn)
-	_, err := db.Exec(refdata.BootstrapSQL)
+	err := refdatatest.Bootstrap(t, db)
 	require.NoError(t, err)
 	_, err = refdata.Migrate(context.Background(), refdatatest.Open(t, refdatatest.AsRole(t, dsn, refdata.OwnerRole)))
 	return err
@@ -162,7 +162,7 @@ func TestMigrateRefusesARoleThatDoesNotOwnTheSchema(t *testing.T) {
 	dsn := refdatatest.NewDatabase(t)
 	db := refdatatest.Open(t, dsn)
 	roles(t, db)
-	_, err := db.Exec(refdata.BootstrapSQL)
+	err := refdatatest.Bootstrap(t, db)
 	require.NoError(t, err)
 
 	_, err = refdata.Migrate(context.Background(), db) // the superuser

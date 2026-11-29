@@ -27,7 +27,7 @@ func TestTheMasterOpensAndPublishesTheReferenceData(t *testing.T) {
 	for _, r := range []string{refdata.OwnerRole, refdata.ReaderRole, refdata.AppRole} {
 		refdatatest.EnsureRole(t, db, r)
 	}
-	_, err := db.Exec(refdata.BootstrapSQL)
+	err := refdatatest.Bootstrap(t, db)
 	require.NoError(t, err)
 
 	cfg := utils.NewDefaultConfig(t.TempDir())
@@ -46,7 +46,7 @@ func TestAReplicaOpensAsAReader(t *testing.T) {
 	for _, r := range []string{refdata.OwnerRole, refdata.ReaderRole, refdata.AppRole} {
 		refdatatest.EnsureRole(t, db, r)
 	}
-	_, err := db.Exec(refdata.BootstrapSQL)
+	err := refdatatest.Bootstrap(t, db)
 	require.NoError(t, err)
 	_, err = refdata.Migrate(context.Background(), refdatatest.Open(t, refdatatest.AsRole(t, dsn, refdata.OwnerRole)))
 	require.NoError(t, err)
