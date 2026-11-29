@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -340,4 +341,52 @@ func TestTheSyncDatesChangesInNewYork(t *testing.T) {
 	assert.Equal(t, "2026-12-01", day, "the new listing")
 	require.NoError(t, p.QueryRow(ctx, `SELECT min(valid_from)::text FROM market.index_membership`).Scan(&day))
 	assert.Equal(t, "2026-12-01", day, "the index membership")
+}
+
+// Bars are stored by ticker, and coverage is recorded by security. After a
+// rename the new ticker has no bars, so the security's coverage must not say
+// it is covered: the backfill would skip its whole history.
+func TestARenameResetsCoverageAndAReturnKeepsIt(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	_, err := p.Exec(ctx, `
+		INSERT INTO market.security_vendor_coverage (security_id, data_vendor_id, daily_oldest, daily_newest)
+		SELECT s.id, v.id, '2015-01-02', '2026-11-27' FROM market.security s, market.data_vendor v WHERE v.key = 'massive'`)
+	require.NoError(t, err)
+	covered := func() []int64 {
+		rows, err := p.Query(ctx, "SELECT security_id FROM market.security_vendor_coverage ORDER BY 1")
+		require.NoError(t, err)
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		require.NoError(t, err)
+		return ids
+	}
+	require.Equal(t, []int64{1, 2}, covered())
+
+	// AAPL (security 1) is renamed to NEWCO; GONE (security 2) is delisted.
+	r := runner(p, fixedYahoo{
+		"NEWCO": bothFound["NEWCO"],
+		"GONE":  {Symbol: "GONE", Status: vendors.YahooUnclassified},
+	})
+	r.Massive = fakeMassive{tickers: []vendors.MassiveTicker{
+		{Ticker: "NEWCO", Name: "Apple Inc.", Type: "CS", PrimaryExchange: "XNAS", CompositeFIGI: "F1"},
+	}}
+	r.Alpaca = fakeAlpaca{{Symbol: "NEWCO", Exchange: "NASDAQ", Tradable: true}}
+	rep, err := r.Run(ctx, false)
+	require.NoError(t, err)
+	require.Empty(t, rep.Errors)
+	require.Equal(t, []string{"AAPL -> NEWCO"}, rep.Renamed)
+	assert.Equal(t, []int64{2}, covered(), "the renamed security starts again; the delisted one keeps its record")
+	assert.Equal(t, 1, rep.UniverseCounts["coverage_reset"])
+
+	// GONE returns under the ticker it had: its bars are still there.
+	r.Massive = fakeMassive{tickers: []vendors.MassiveTicker{
+		{Ticker: "NEWCO", Name: "Apple Inc.", Type: "CS", PrimaryExchange: "XNAS", CompositeFIGI: "F1"},
+		{Ticker: "GONE", Name: "Gone", Type: "CS", PrimaryExchange: "XNAS", CompositeFIGI: "F2"},
+	}}
+	r.Alpaca = fakeAlpaca{{Symbol: "NEWCO", Exchange: "NASDAQ", Tradable: true}, {Symbol: "GONE", Exchange: "NASDAQ", Tradable: true}}
+	rep, err = r.Run(ctx, false)
+	require.NoError(t, err)
+	require.Empty(t, rep.Errors)
+	require.Equal(t, []string{"-> GONE"}, rep.Renamed)
+	assert.Equal(t, []int64{2}, covered(), "a return under the same ticker keeps its coverage")
 }

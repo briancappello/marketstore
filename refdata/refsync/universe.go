@@ -120,6 +120,27 @@ func ApplyUniverse(ctx context.Context, tx pgx.Tx, in UniverseInput) (map[string
 			return nil, nil, fmt.Errorf("list security %d as %s: %w", r.ID, r.To, err)
 		}
 	}
+	// Coverage says which bars are stored, and bars are stored by ticker. A
+	// security under a ticker it did not hold before has none there yet, so
+	// its coverage starts again and the new ticker gets its whole history.
+	// A security that returns under its last ticker keeps its coverage: only
+	// the gap since its delisting is missing.
+	previous := map[int64]string{}
+	for _, k := range in.Known {
+		previous[k.ID] = firstNonEmpty(k.OpenTicker, k.LastTicker)
+	}
+	var moved []int64
+	for _, r := range p.Rename {
+		if previous[r.ID] != r.To {
+			moved = append(moved, r.ID)
+		}
+	}
+	tag, err := tx.Exec(ctx, "DELETE FROM market.security_vendor_coverage WHERE security_id = ANY($1)", moved)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reset the coverage of renamed securities: %w", err)
+	}
+	counts["coverage_reset"] = int(tag.RowsAffected())
+
 	for _, id := range p.Identity {
 		if _, err := tx.Exec(ctx, `UPDATE market.security
 			SET composite_figi = coalesce(nullif($2, ''), composite_figi), cik = coalesce(nullif($3, ''), cik)
@@ -181,7 +202,7 @@ func ApplyUniverse(ctx context.Context, tx pgx.Tx, in UniverseInput) (map[string
 	for i, a := range in.Alpaca {
 		symbols[i], flags[i] = a.Symbol, a.Tradable
 	}
-	tag, err := tx.Exec(ctx, `
+	tag, err = tx.Exec(ctx, `
 		INSERT INTO market.broker_tradability (security_id, broker_id, ticker, is_tradable, last_seen)
 		SELECT l.security_id, b.id, a.symbol, a.tradable, $3
 		FROM unnest($1::text[], $2::bool[]) AS a(symbol, tradable)
