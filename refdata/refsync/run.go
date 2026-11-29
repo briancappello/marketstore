@@ -85,7 +85,10 @@ type Report struct {
 	Finished    time.Time
 	VendorSizes map[string]int
 	// The universe phase's changes, by ticker.
-	Aborted                               string
+	Aborted string
+	// UniverseOK: the universe phase finished without an error. A run counts
+	// as the last successful one (LastSuccess) only with it.
+	UniverseOK                            bool
 	New, Closed, Deactivated, Reactivated []string
 	Renamed                               []string // "FROM -> TO", or "-> TO" for a return
 	SkippedExchange                       []string
@@ -180,6 +183,8 @@ func (r *Runner) Run(ctx context.Context, dry bool) (Report, error) {
 	default:
 		if err := r.universe(ctx, dry, massive, alpaca, screener, &rep); err != nil {
 			fail("universe", err)
+		} else {
+			rep.UniverseOK = true
 		}
 	}
 	if ctx.Err() != nil {
@@ -366,7 +371,7 @@ func describe(p Plan, known []Known, submarkets map[string]string, rep *Report) 
 
 // record finishes the run's sync_run row.
 func (r *Runner) record(ctx context.Context, id int64, rep Report) error {
-	counts := map[string]any{"universe": rep.UniverseCounts}
+	counts := map[string]any{"universe": rep.UniverseCounts, "universe_ok": rep.UniverseOK}
 	if c := rep.Classification; c != nil {
 		counts["classification"] = map[string]any{
 			"equities": c.Equities, "yahoo_fetched": c.YahooFetched, "yahoo_status": c.YahooStatus,
@@ -399,12 +404,15 @@ func (r *Runner) record(ctx context.Context, id int64, rep Report) error {
 }
 
 // LastSuccess is when the last run whose universe phase succeeded finished;
-// zero when there is none.
+// zero when there is none. A run says so itself, in counts.universe_ok. Runs
+// recorded before that key existed are judged by their error text, where the
+// universe phase's errors start a line with "universe: ".
 func LastSuccess(ctx context.Context, pool *pgxpool.Pool) (time.Time, error) {
 	var t *time.Time
 	err := pool.QueryRow(ctx, `
 		SELECT max(finished_at) FROM market.sync_run
-		WHERE finished_at IS NOT NULL AND (error IS NULL OR error !~ '(^|\n)universe: ')`).Scan(&t)
+		WHERE finished_at IS NOT NULL
+		  AND coalesce((counts->>'universe_ok')::boolean, error IS NULL OR error !~ '(^|\n)universe: ')`).Scan(&t)
 	if err != nil || t == nil {
 		return time.Time{}, err
 	}

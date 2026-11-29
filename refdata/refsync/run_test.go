@@ -311,6 +311,9 @@ func TestARunEndsAtItsMaxDuration(t *testing.T) {
 	require.NoError(t, p.QueryRow(ctx, "SELECT finished_at IS NOT NULL, coalesce(error, '') FROM market.sync_run").Scan(&finished, &text))
 	assert.True(t, finished, "the row is closed")
 	assert.Contains(t, text, "run: context deadline exceeded")
+	last, err := LastSuccess(ctx, p)
+	require.NoError(t, err)
+	assert.True(t, last.IsZero(), "a run cut short in the universe phase is not a successful one")
 
 	r.Massive, r.MaxDuration = runner(p, bothFound).Massive, 0
 	_, err = r.Run(ctx, false)
@@ -409,4 +412,34 @@ func TestLoadKnownReadsWhenADelistedSecurityLastListed(t *testing.T) {
 	assert.Equal(t, time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC), byID[3].LastEnded.UTC())
 	assert.Equal(t, "AAPL", byID[1].OpenTicker)
 	assert.True(t, byID[1].LastEnded.IsZero(), "a listed security has no last listing")
+}
+
+// Runs recorded before counts.universe_ok existed are judged by their error
+// text; later ones by the key, whatever their error text says.
+func TestLastSuccessReadsTheRunsOwnVerdict(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	at := func(day int) time.Time { return time.Date(2026, 12, day, 6, 0, 0, 0, time.UTC) }
+	add := func(day int, counts string, errText *string) {
+		_, err := p.Exec(ctx, `INSERT INTO market.sync_run (started_at, finished_at, counts, error)
+			VALUES ($1, $1, $2::jsonb, $3)`, at(day), counts, errText)
+		require.NoError(t, err)
+	}
+	last := func() time.Time {
+		got, err := LastSuccess(ctx, p)
+		require.NoError(t, err)
+		return got.UTC()
+	}
+	str := func(s string) *string { return &s }
+
+	add(1, `{}`, nil) // an old row, no error
+	assert.Equal(t, at(1), last())
+	add(2, `{}`, str("classification: skipped")) // an old row, another phase failed
+	assert.Equal(t, at(2), last())
+	add(3, `{}`, str("nasdaq screener: x\nuniverse: Massive returned no tickers"))
+	assert.Equal(t, at(2), last(), "an old row whose universe phase failed")
+	add(4, `{"universe_ok": false}`, str("run: context deadline exceeded"))
+	assert.Equal(t, at(2), last(), "its own verdict, though no line starts with universe:")
+	add(5, `{"universe_ok": true}`, str("index ^DJT: no table"))
+	assert.Equal(t, at(5), last())
 }
