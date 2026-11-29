@@ -11,22 +11,16 @@ import (
 )
 
 // refStore is the reference data from the sql: section of mkts.yml, or nil
-// without one. It supplies the universe.
+// without one (massiveconfig.OpenRefdata).
 var refStore *refdata.Store
 
-// openRefdata opens the reference data of cfg, if it has a sql: section. This
-// command never migrates: it exits when the schema is older than its own.
+// openRefdata opens refStore once, and exits when it cannot be used.
 func openRefdata(cfg *utils.MktsConfig) {
-	if cfg.SQL == nil || refStore != nil {
+	if refStore != nil {
 		return
 	}
-	ctx := context.Background()
-	s, err := refdata.Open(ctx, cfg.SQL.DSN)
+	s, err := massiveconfig.OpenRefdata(context.Background(), cfg)
 	if err != nil {
-		log.Error("[massive] open the reference data (sql.dsn): %v", err)
-		os.Exit(1)
-	}
-	if err := s.CheckVersion(ctx); err != nil {
 		log.Error("[massive] %v", err)
 		os.Exit(1)
 	}
@@ -35,12 +29,10 @@ func openRefdata(cfg *utils.MktsConfig) {
 
 // universeSymbols returns the universe as symbol infos.
 func universeSymbols() []massiveconfig.SymbolInfo {
-	ctx, cancel := context.WithTimeout(context.Background(), massiveconfig.DBQueryTimeout)
-	defer cancel()
-	u, err := refStore.Universe(ctx)
+	infos, err := massiveconfig.UniverseSymbols(refStore)
 	if err != nil {
 		log.Error("[massive] read the universe: %v", err)
 		os.Exit(1)
 	}
-	return massiveconfig.SymbolInfosFromUniverse(u)
+	return infos
 }

@@ -8,11 +8,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/alpacahq/marketstore/v4/contrib/massive/massiveconfig"
 	"github.com/alpacahq/marketstore/v4/refdata"
 	"github.com/alpacahq/marketstore/v4/refdata/refdatatest"
 )
 
-// seedUniverse adds the massive data vendor and three securities: two in the
+// seedUniverse adds three securities: two in the
 // universe (one with a listing date) and one delisted.
 func seedUniverse(t *testing.T, dsn string) {
 	t.Helper()
@@ -110,7 +111,7 @@ func TestCoverageIsRecordedForTheSecurity(t *testing.T) {
 	assert.True(t, minutelyNewest.Equal(end))
 	assert.True(t, dailyOldest.Equal(*coin.ListingDate))
 
-	win, err := s.Coverage(coverageVendor).Read(ctx, coin.ID, "1Min")
+	win, err := s.Coverage(massiveconfig.CoverageVendor).Read(ctx, coin.ID, "1Min")
 	require.NoError(t, err)
 	assert.True(t, win.Newest.Equal(end))
 }

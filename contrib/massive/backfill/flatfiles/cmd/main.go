@@ -289,7 +289,7 @@ func main() {
 	// and the backfill runs verbatim.
 	var cov massiveconfig.Coverage
 	if refStore != nil {
-		cov = refStore.Coverage(coverageVendor)
+		cov = refStore.Coverage(massiveconfig.CoverageVendor)
 	}
 
 	endDate, err := time.Parse(dateFormat, to)

@@ -143,9 +143,6 @@ func normalizeMapKeys(v interface{}) interface{} {
 // MassiveFetcher is a MarketStore background worker that streams
 // real-time market data from the Massive WebSocket API, with optional
 // backfill from the REST API on startup.
-// coverageVendor is this plugin's data vendor key in the reference data.
-const coverageVendor = "massive"
-
 type MassiveFetcher struct {
 	config      massiveconfig.FetcherConfig
 	wsDataTypes map[string]struct{} // 1Min, 1Sec, trades, quotes
@@ -227,7 +224,7 @@ func NewBgWorker(conf map[string]interface{}) (bgworker.BgWorker, error) {
 			return nil, fmt.Errorf("the universe is empty: run the reference-data sync first")
 		}
 		symbolInfos := massiveconfig.SymbolInfosFromUniverse(universe)
-		coverage = store.Coverage(coverageVendor)
+		coverage = store.Coverage(massiveconfig.CoverageVendor)
 		builtWith = universe
 		config.SymbolInfos = symbolInfos
 		// Also populate Symbols for WebSocket streaming (which ignores dates).
