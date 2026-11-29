@@ -50,7 +50,10 @@ type Runner struct {
 	MaxYahooFailures  float64
 	YahooWorkers      int
 	YahooRetryPause   time.Duration
-	Now               func() time.Time
+	// MaxDuration ends a run that takes longer: a normal one takes minutes
+	// (design D6). Zero means no limit.
+	MaxDuration time.Duration
+	Now         func() time.Time
 	// UniverseChanged is called after the universe phase commits
 	// (refdata.Store.Refresh, so the massive plugin follows at once).
 	UniverseChanged func(ctx context.Context)
@@ -70,6 +73,7 @@ func NewRunner(pool *pgxpool.Pool, massiveKey, alpacaKey, alpacaSecret, openFIGI
 		MaxYahooFailures:  0.05,
 		YahooWorkers:      4,
 		YahooRetryPause:   30 * time.Second,
+		MaxDuration:       3 * time.Hour,
 	}
 }
 
@@ -109,6 +113,11 @@ func (r *Runner) now() time.Time {
 // nothing, not even sync_run. The error is about the run itself (the lock,
 // the database); a phase's failure is in Report.Errors.
 func (r *Runner) Run(ctx context.Context, dry bool) (Report, error) {
+	if r.MaxDuration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.MaxDuration)
+		defer cancel()
+	}
 	conn, err := r.Pool.Acquire(ctx)
 	if err != nil {
 		return Report{}, fmt.Errorf("connect: %w", err)
@@ -174,7 +183,7 @@ func (r *Runner) Run(ctx context.Context, dry bool) (Report, error) {
 		}
 	}
 	if ctx.Err() != nil {
-		return rep, ctx.Err()
+		return r.cutShort(ctx, runID, rep)
 	}
 
 	// 2. Classification.
@@ -193,7 +202,7 @@ func (r *Runner) Run(ctx context.Context, dry bool) (Report, error) {
 		fail("classification", err)
 	}
 	if ctx.Err() != nil {
-		return rep, ctx.Err()
+		return r.cutShort(ctx, runID, rep)
 	}
 
 	// 3. Index memberships.
@@ -203,6 +212,9 @@ func (r *Runner) Run(ctx context.Context, dry bool) (Report, error) {
 			fail("index "+ix.Ticker, ix.Err)
 		}
 	}
+	if ctx.Err() != nil {
+		return r.cutShort(ctx, runID, rep)
+	}
 
 	rep.Finished = r.now()
 	if !dry {
@@ -211,6 +223,23 @@ func (r *Runner) Run(ctx context.Context, dry bool) (Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// cutShort ends a run whose context ended (shutdown, or MaxDuration): it
+// records what the run did, so the row does not stay open, and returns the
+// context's error.
+func (r *Runner) cutShort(ctx context.Context, runID int64, rep Report) (Report, error) {
+	cause := ctx.Err()
+	rep.Errors = append(rep.Errors, "run: "+cause.Error())
+	rep.Finished = r.now()
+	if !rep.Dry {
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := r.record(recordCtx, runID, rep); err != nil {
+			log.Error("[refsync] %v", err)
+		}
+	}
+	return rep, cause
 }
 
 func (r *Runner) universe(ctx context.Context, dry bool, massive []vendors.MassiveTicker,

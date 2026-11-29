@@ -30,7 +30,7 @@ type Alpaca struct {
 func NewAlpaca(keyID, secret string) *Alpaca {
 	return &Alpaca{
 		BaseURL: "https://paper-api.alpaca.markets", KeyID: keyID, SecretKey: secret,
-		Client: http.DefaultClient, retry: defaultRetry,
+		Client: newHTTPClient(), retry: defaultRetry,
 	}
 }
 

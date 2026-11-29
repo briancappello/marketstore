@@ -50,7 +50,7 @@ type Massive struct {
 
 // NewMassive returns a client of the production API.
 func NewMassive(apiKey string) *Massive {
-	return &Massive{BaseURL: "https://api.massive.com", APIKey: apiKey, Client: http.DefaultClient, retry: defaultRetry}
+	return &Massive{BaseURL: "https://api.massive.com", APIKey: apiKey, Client: newHTTPClient(), retry: defaultRetry}
 }
 
 func (m *Massive) withKey(u string) (string, error) {

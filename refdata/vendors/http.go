@@ -28,6 +28,14 @@ type retry struct {
 
 var defaultRetry = retry{attempts: 5, base: 2 * time.Second}
 
+// requestTimeout bounds one vendor request, body included. Without it a
+// vendor that accepts a connection and never answers (api.nasdaq.com does
+// that to clients it dislikes) would hang the sync for good.
+var requestTimeout = 60 * time.Second
+
+// newHTTPClient is the client every vendor uses unless a test supplies one.
+func newHTTPClient() *http.Client { return &http.Client{Timeout: requestTimeout} }
+
 // do sends a request built by newReq, retrying 429 and 5xx responses and
 // transport errors, and decodes a 2xx JSON body into out (a *[]byte gets the
 // raw body). A 404 is

@@ -33,11 +33,11 @@ const (
 const browserUA = "Mozilla/5.0 (X11; Linux x86_64; rv:102.0) Gecko/20100101 Firefox/102.0"
 
 // IndexSources are the five tracked indexes. nasdaqBase is the Nasdaq API's
-// base URL (https://api.nasdaq.com); client, http.DefaultClient when nil, is
-// used for every request.
+// base URL (https://api.nasdaq.com); client, one with the vendors' request
+// timeout when nil, is used for every request.
 func IndexSources(client *http.Client, nasdaqBase string) []IndexSource {
 	if client == nil {
-		client = http.DefaultClient
+		client = newHTTPClient()
 	}
 	wiki := func(url string, columns ...string) func(context.Context) ([]string, error) {
 		return func(ctx context.Context) ([]string, error) {

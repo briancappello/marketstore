@@ -206,3 +206,50 @@ func TestTransportErrorsCarryNoAPIKey(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "SECRETKEY123")
 }
+
+// A vendor that accepts the connection and never answers must not hang the
+// sync: every production client has a request timeout.
+func TestEveryVendorClientTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	savedTimeout, savedRetry := requestTimeout, defaultRetry
+	requestTimeout, defaultRetry = 50*time.Millisecond, retry{attempts: 1}
+	t.Cleanup(func() { requestTimeout, defaultRetry = savedTimeout, savedRetry })
+
+	ctx := context.Background() // no deadline of its own, like the server's
+	massive, alpaca, screener, figi := NewMassive("k"), NewAlpaca("k", "s"), NewNasdaqScreener(), NewOpenFIGI("")
+	massive.BaseURL, alpaca.BaseURL, screener.BaseURL, figi.BaseURL = srv.URL, srv.URL, srv.URL, srv.URL
+	figi.retry = defaultRetry
+
+	calls := map[string]func() error{
+		"massive tickers": func() error { _, err := massive.Tickers(ctx); return err },
+		"massive details": func() error { _, err := massive.Details(ctx, "AAPL"); return err },
+		"alpaca":          func() error { _, err := alpaca.Assets(ctx); return err },
+		"screener":        func() error { _, err := screener.Screen(ctx); return err },
+		"openfigi": func() error {
+			_, failed, err := figi.Map(ctx, []string{"AAPL"})
+			if err == nil && len(failed) == 0 {
+				return nil
+			}
+			return errors.New("lookup failed")
+		},
+	}
+	for _, src := range IndexSources(nil, srv.URL) {
+		if src.Ticker == "^NDX" { // the one index source whose URL a test can set
+			calls["index "+src.Ticker] = func() error { _, err := src.Fetch(ctx); return err }
+		}
+	}
+	for name, call := range calls {
+		done := make(chan error, 1)
+		go func() { done <- call() }()
+		select {
+		case err := <-done:
+			assert.Error(t, err, name)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: still waiting on a vendor that never answers", name)
+		}
+	}
+}

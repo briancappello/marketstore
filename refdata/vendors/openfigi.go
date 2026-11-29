@@ -20,7 +20,7 @@ type OpenFIGI struct {
 
 // NewOpenFIGI returns a client of the production API.
 func NewOpenFIGI(apiKey string) *OpenFIGI {
-	return &OpenFIGI{BaseURL: "https://api.openfigi.com", APIKey: apiKey, Client: http.DefaultClient,
+	return &OpenFIGI{BaseURL: "https://api.openfigi.com", APIKey: apiKey, Client: newHTTPClient(),
 		retry: retry{attempts: 5, base: 15 * time.Second}}
 }
 

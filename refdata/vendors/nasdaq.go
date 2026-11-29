@@ -29,7 +29,7 @@ type NasdaqScreener struct {
 
 // NewNasdaqScreener returns a client of the production API.
 func NewNasdaqScreener() *NasdaqScreener {
-	return &NasdaqScreener{BaseURL: "https://api.nasdaq.com", Client: http.DefaultClient, retry: defaultRetry}
+	return &NasdaqScreener{BaseURL: "https://api.nasdaq.com", Client: newHTTPClient(), retry: defaultRetry}
 }
 
 // screens are fin sync's: the three NASDAQ tiers, NYSE American and NYSE.

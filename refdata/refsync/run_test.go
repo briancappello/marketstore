@@ -284,3 +284,34 @@ func TestASyncPopulatesAFreshDatabase(t *testing.T) {
 	require.NoError(t, p.QueryRow(ctx, "SELECT count(*) FROM market.broker_tradability WHERE is_tradable").Scan(&tradable))
 	assert.Equal(t, 3, tradable, "the alpaca broker exists, so tradability is recorded")
 }
+
+// stuckMassive never answers until its context ends.
+type stuckMassive struct{ fakeMassive }
+
+func (stuckMassive) Tickers(ctx context.Context) ([]vendors.MassiveTicker, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A run that outlasts MaxDuration ends, releases the sync lock and closes its
+// sync_run row, so the next scheduled run can start.
+func TestARunEndsAtItsMaxDuration(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	r := runner(p, bothFound)
+	r.Massive = stuckMassive{}
+	r.MaxDuration = 100 * time.Millisecond
+
+	_, err := r.Run(ctx, false)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	var finished bool
+	var text string
+	require.NoError(t, p.QueryRow(ctx, "SELECT finished_at IS NOT NULL, coalesce(error, '') FROM market.sync_run").Scan(&finished, &text))
+	assert.True(t, finished, "the row is closed")
+	assert.Contains(t, text, "run: context deadline exceeded")
+
+	r.Massive, r.MaxDuration = runner(p, bothFound).Massive, 0
+	_, err = r.Run(ctx, false)
+	assert.NoError(t, err, "the lock was released")
+}
