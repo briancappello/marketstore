@@ -27,12 +27,14 @@ A security's tickers SHALL be recorded as listings, each with a start (null when
 - **THEN** the database rejects it
 
 ### Requirement: Identity decides reuse, renames and returns
-When the sync sees a ticker, it SHALL identify the security by its effective FIGI: Massive's composite FIGI, or else the composite FIGI that OpenFIGI maps the ticker to. An OpenFIGI lookup that returns several securities, fails or is throttled SHALL give no FIGI for that run, and SHALL NOT fail the sync.
+When the sync sees a ticker, it SHALL identify the security by its effective FIGI: Massive's composite FIGI, or else the composite FIGI that OpenFIGI maps the ticker to. An OpenFIGI lookup that returns several securities, fails or is throttled SHALL give no FIGI for that run, and SHALL NOT fail the sync. When OpenFIGI requests fail several times in a row, the sync SHALL stop asking it for that run.
 - A FIGI that matches a security means that security, even if it now trades under a different ticker. That is a rename: the old listing ends and a new one starts for the same security.
 - A FIGI that matches no security, for a ticker whose open listing belongs to a security without a FIGI, means that security, and the FIGI SHALL be recorded. The exception is that both CIKs are known and differ; then it is a new security.
 - Any other FIGI that matches no security means a new security. If another security holds that ticker's open listing, that listing SHALL end first.
 
 A ticker without a usable FIGI SHALL be decided by CIK. It is a new security when the security holding its open listing has a known CIK that differs from the vendor's CIK for the ticker; that listing SHALL end first. Otherwise it SHALL match the security holding its open listing, whatever FIGI that security has, or else be a new security, and the run SHALL count it as identity-unverified. A FIGI is not usable when neither Massive nor OpenFIGI gives one, or when the same FIGI is effective for more than one ticker in the same run.
+
+A ticker that no security holds open SHALL bring back a delisted security that has no FIGI and whose last listing had that ticker, when that listing ended at most 365 days before, both CIKs are not known to differ, and no other such security shares the ticker. Otherwise such a ticker is a new security.
 
 Delisting and deactivation SHALL be decided per security, after every ticker is identified.
 
@@ -52,6 +54,10 @@ Delisting and deactivation SHALL be decided per security, after every ticker is 
 - **WHEN** security A holds an open listing for `FB`, and Massive lists A's FIGI under `META`
 - **THEN** A's `FB` listing ends and A gets an open `META` listing, A is not delisted, and A's first-listed date is unchanged
 
+#### Scenario: A legacy ticker taken long after
+- **WHEN** security A, which has no recorded FIGI, was delisted from `OLDCO` 19 months ago, and Massive lists `OLDCO` now
+- **THEN** a new security gets the open `OLDCO` listing, and A is unchanged
+
 #### Scenario: FIGI from OpenFIGI
 - **WHEN** Massive lists `ACGL` with no FIGI, OpenFIGI maps `ACGL` to `BBG000HXNN20`, and the security holding `ACGL`'s open listing has no FIGI
 - **THEN** that security's FIGI becomes `BBG000HXNN20`, and no new security is created
@@ -66,7 +72,7 @@ Delisting and deactivation SHALL be decided per security, after every ticker is 
 
 #### Scenario: OpenFIGI is down
 - **WHEN** every OpenFIGI request fails during a sync
-- **THEN** the sync completes, the tickers without a Massive FIGI are decided by CIK, and the run counts them as identity-unverified unless their CIK changed
+- **THEN** the sync stops asking OpenFIGI after a few failed requests and completes, the tickers without a Massive FIGI are decided by CIK, and the run counts them as identity-unverified unless their CIK changed
 
 #### Scenario: A FIGI collision
 - **WHEN** `ABC` and `ABCW` have the same effective FIGI in one run

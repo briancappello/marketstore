@@ -5,7 +5,7 @@ Classifies every equity in the universe by sector and industry in one consistent
 ## ADDED Requirements
 
 ### Requirement: Yahoo's scheme with inferred fallbacks
-In this capability, "equity" means a security of kind `equity` or `adr`; both carry a sector and an industry today. Every equity in the universe SHALL be classified in Yahoo's sector and industry scheme. When Yahoo has no sector for an equity, the sector SHALL be inferred from its SEC SIC code; failing that, from its Nasdaq screener industry; failing that, it SHALL be unclassified. Each classification SHALL record its source (`yahoo`, `inferred_sic`, `inferred_nasdaq`) and the SIC code when known.
+In this capability, "equity" means a security of kind `equity`. Depositary receipts (`adr`) keep the classification they were migrated with and are not classified by the sync, as before this change. Every equity in the universe SHALL be classified in Yahoo's sector and industry scheme. When Yahoo has no sector for an equity, the sector SHALL be inferred from its SEC SIC code; failing that, from its Nasdaq screener industry; failing that, it SHALL be unclassified. Each classification SHALL record its source (`yahoo`, `inferred_sic`, `inferred_nasdaq`) and the SIC code when known.
 
 #### Scenario: Yahoo answers
 - **WHEN** Yahoo reports a sector and industry for an equity
@@ -16,7 +16,11 @@ In this capability, "equity" means a security of kind `equity` or `adr`; both ca
 - **THEN** the equity has the inferred sector, no industry, and source `inferred_sic`
 
 ### Requirement: Classification survives a Yahoo outage
-Failed Yahoo requests SHALL be retried once after a pause. If more than 5% of equities still fail, the sync SHALL skip classification for that run, write no classification, and record the reason. The universe changes of the run SHALL still apply.
+Failed Yahoo requests SHALL be retried once after a pause. If more than 5% of equities still fail, the sync SHALL skip classification for that run, write no classification, and record the reason. When Yahoo refuses the handshake that every lookup needs, the sync SHALL NOT repeat it for every equity: it SHALL wait before another handshake, and the lookups in that time fail. The universe changes of the run SHALL still apply.
+
+#### Scenario: Yahoo refuses the handshake
+- **WHEN** Yahoo answers every handshake with a throttling error
+- **THEN** the sync sends a handful of requests, not several per equity, and classification is skipped
 
 #### Scenario: Yahoo throttles the run
 - **WHEN** Yahoo fails for 20% of equities after the retry

@@ -75,3 +75,25 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
 
 - [x] 7.1 Update `docs/replication/replica-postgres.md` and `examples/replication/mkts-replica.yml` for `market_reader` (created by `refdata/bootstrap.sql`) and a `sql:` section on the replica, and document the `sql:` section in the main config docs. Verify that the example parses (YAML test) and that a scratch reader instance loads classifications from a scratch master database.
 - [ ] 7.2 p1 as a reader of taichi's database, once the user's network design is in place. Verify that the aggregates' mapping counts in p1's log equal taichi's, and that the sector list matches at a quiet time (the doc's verification steps).
+
+## 8. Fixes from the implementation review (2026-11-28)
+
+Each has a test that fails without it, unless noted. Details and proofs: `notes.md`, "Implementation review".
+
+- [x] 8.1 Migration `00005_reference_rows`: the `USD` currency, the `US` country, the `alpaca` broker and the `massive` data vendor. Verify: a sync on a database that only the bootstrap and the migrations touched fills the universe, and coverage can be recorded.
+- [x] 8.2 Errors carry no API key: transport errors in `refdata/vendors` name the host only, and `contrib/massive/api` drops `apiKey` from the URLs in its errors and its log line. Verify with a test per client.
+- [x] 8.3 Time limits: 60 s per vendor request, 3 h per run (`Runner.MaxDuration`); a run cut short closes its `sync_run` row. Verify: every production client times out on a server that never answers, and a run past its limit ends, records it and releases the lock.
+- [x] 8.4 OpenFIGI: stop asking after three failed requests in a row. Verify: an outage costs three requests, and failures that are not in a row do not stop the lookup.
+- [x] 8.5 Yahoo: a refused handshake blocks new ones for a doubling wait, and lookups in that time fail without a request. Verify: 200 lookups against a refusing crumb endpoint send 2 requests, and a refused renewal stops the lookups.
+- [x] 8.6 The sync date is America/New_York's. Verify: a run at 23:30 Denver time on November 30 dates its delisting, its new listing and its index membership December 1.
+- [x] 8.7 A security that takes a ticker it did not hold before loses its coverage rows; a return under its last ticker keeps them. Verify with a rename and a return against Postgres.
+- [x] 8.8 `SubscribeUniverse(ctx)` returns the universe with the channel; `Universe()` only reads; ending a subscription does not close the channel. The massive plugin applies `DiffUniverse(built, subscribed)` first. Verify: a change published between the read and the subscription reaches the plugin; an unsubscribe releases a blocked `Refresh`.
+- [x] 8.9 A legacy security returns only within 365 days of its delisting, and a new security made for a changed CIK is not counted as `identity_unverified`. Verify with planner tests.
+- [x] 8.10 Structure, behaviour unchanged except where said:
+  - `OpenAndMigrate` (master) and `Open` (everyone else) replace `Open(…, replica bool)`.
+  - `sync_run.counts.universe_ok` decides `LastSuccess`; a run cut short in the universe phase no longer counts as successful.
+  - The universe plan is made outside the transaction, which checks the securities are unchanged before it writes.
+  - `Build` is split into its steps. Verify: 200,000 random inputs give the plans of the function it replaces.
+  - The backfill tools share `massiveconfig.OpenRefdata`; `syncIndex` checks `rows.Err()`.
+- [x] 8.11 `make refdata-test`, a note from `make unit-test` when the Postgres tests were skipped, and `AGENTS.md`.
+- [x] 8.12 **[marketstore-watchlists]** Its fixture no longer inserts the rows 8.1 creates, and uses `OpenAndMigrate`. Verify with its tests against Postgres.

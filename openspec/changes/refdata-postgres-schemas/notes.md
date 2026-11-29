@@ -543,3 +543,38 @@ fin `8b8ceb1` on `feat/refdata-schemas`, and fa-techan `uv.lock` follows.
   - These are the same numbers as the run on the migrated copy (6.6).
 - **Schedule:** `sql.sync.enabled: true`, then a restart. The log shows `[refsync] next sync at 2026-11-29T01:30:00-05:00`, with no sync at startup (the last run is fresh). The plugins reloaded as before, and p1 is at lag 0.
 - **Open:** check the 01:30 run's `sync_run` row (with live Yahoo) and, on the next new listing, that it streams before 04:00 without a restart and gets backfilled.
+
+## Implementation review and its fixes (2026-11-28)
+
+A review of `master` at `5761207a` against the specs. Baseline: build and vet clean; with `REFDATA_TEST_DSN` set, 365 tests pass and none skips. Each finding was first reproduced with a throwaway test (`go test -overlay`, nothing written to the repository), then fixed with a test that fails without the fix. Commits `87ad4478` to the docs commit after `e56e4d6f`; marketstore-watchlists `ec47372`.
+
+**Defects, with what proved them:**
+
+| # | Defect | Proof before the fix |
+|---|---|---|
+| 8.1 | A fresh database could not sync: no migration made the `US` country, the `alpaca` broker or the `massive` vendor. Every fixture inserted them, which hid it. | `universe: create market NASDAQ_GS: no rows in result set` |
+| 8.2 | Massive's API key reached the log and `sync_run.error` (readable by `fa_techan` and `market_reader`) on a transport error. `contrib/massive/api` had the same in its errors and one log line. | The key in the error text |
+| 8.3 | No time limit on Massive, Alpaca, OpenFIGI, Nasdaq or Wikipedia requests, nor on a run. A connection that never answers would hang the sync for good, with the lock held. | Read from the code; the new test hangs without the fix |
+| 8.4 | An OpenFIGI outage held the universe phase for about 8.4 h without an API key: 225 s of retries for each of 135 batches. | Arithmetic from the constants |
+| 8.5 | A refused Yahoo handshake was retried five times per symbol with no pause. | 200 symbols: 2,000 requests in 0.35 s |
+| 8.6 | The sync date was the host's. On taichi (Denver) the 01:30 New York run dated a delisting the day before, a day the security traded. | Read from the code; the new test |
+| 8.7 | A renamed ticker got no history: coverage is by security, bars by ticker. | After `FB` to `META`, coverage read 2015 to yesterday for `META` |
+| 8.8 | A universe change between the plugin's read and its subscription was lost until a restart: `Universe()` set the baseline. Unsubscribing closed a channel a `Refresh` could be sending on. | The subscriber received nothing |
+| 8.9 | A legacy delisted row could be revived by any later listing under its ticker, with no limit in time. `identity_unverified` counted CIK-changed reuse. | Read from the code; planner tests |
+
+**Found while fixing:**
+- **A run cut short counted as successful.** Once 8.3 closed the `sync_run` row of such a run, the error-text regex took `run: context deadline exceeded` for a success. `counts.universe_ok` (8.10) replaces the regex; rows from before it keep the old rule.
+- **marketstore-watchlists' fixture** inserted the rows 8.1 now creates. Fixed there (8.12).
+
+**Decisions made here** (each is in `design.md`):
+- **365 days** for a legacy return (D5). PSNYW returned after four months. After the window the ticker makes a new security.
+- **Coverage is dropped on a new ticker** (D4), not re-keyed by listing. Re-keying would change the table that `fin` maps and the contract test checks. A rename made by hand in SQL does not drop it; do it through the sync.
+- **OpenFIGI's retry** is 4 attempts from 10 s, and three failed requests in a row end the lookup: at most about 3.5 minutes.
+- **ADRs stay unclassified by the sync.** The spec said "equity or adr"; the code and `fin sync` classify `equity` only, and parity with `fin` was proven on that. The spec now says so. Classifying the 13 ADRs is a behaviour change for the sector aggregates, left for a decision.
+- **"Listed by Alpaca"** means among its active assets, as the code and `fin sync` have it. The spec said tradable.
+
+**Left as they are, on purpose:**
+- **The flat-file path re-downloads its last covered date** (3.1 above). Reading coverage in UTC would fix that path and break the other: the REST path's 20:00 New York stamps would read as the next day and a day would be skipped. It needs one meaning for both paths.
+- **A ticker added while the stream is live, without flat files:** the REST pass starts a symbol that has no coverage from its newest local bar, so it would get no history. taichi uses flat files, whose pass plans by coverage. It needs a decision on that fallback.
+- **The plugin holds `symMu` across the WebSocket handshake and the subscribe frames.** That is what makes a change land either in the handshake or on the live client; both are bounded by the client's timeouts.
+- **`market.` is written out in `refsync`'s SQL** while `refdata` uses the `Schema` constant. Replacing 57 literals with string concatenation would make the SQL harder to read for no gain.

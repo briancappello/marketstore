@@ -113,6 +113,8 @@ On the Python side, `fin`'s existing six revisions are replaced by a new baselin
 - **`broker_tradability`.** This is today's `asset_broker`.
 - **`sync_run`.** Fields: `started_at`, `finished_at`, `vendor_sizes` and `counts` (jsonb), `error`. A dry run writes no row (D6), so there is no `dry_run` column.
 - **Kept:** `exchange`, `market`, `country`, `currency`, `data_vendor`, `index_data_vendor`, `broker`.
+- **Reference rows.** Migration `00005_reference_rows` creates the rows the sync and the coverage store need: the `USD` currency, the `US` country, the `alpaca` broker and the `massive` data vendor. `fin` made them by hand. An adopted database keeps its own.
+- **Coverage follows the ticker, not only the security.** `security_vendor_coverage` is keyed by security, but bars are stored by ticker. When a security takes a ticker it did not hold before (a rename, or a return under another ticker), the sync deletes its coverage rows, so the new ticker is backfilled in full. A return under the same ticker keeps them.
 
 **Table inventory.** Every table in `public` today has one fate:
 
@@ -139,6 +141,7 @@ The bootstrap transfers ownership of the marketstore rows of this table only.
 2. **Otherwise OpenFIGI's.** The sync looks the ticker up in OpenFIGI's mapping API (`idType: TICKER`, `exchCode: US`) on every run, for every ticker without a Massive FIGI. That is about 1,300 tickers today: 14 requests with an API key, or about 6 minutes without one. Massive and OpenFIGI agree where both answer (`AAPL`: `BBG000B9XRY4`).
    - A lookup that returns several securities gives no FIGI.
    - When OpenFIGI fails or throttles after retries, those tickers have no FIGI for this run. That is not an error: it only means the CIK rule below decides them.
+   - After three requests fail in a row, OpenFIGI is taken to be down, and the remaining tickers are not asked. An outage then costs at most about 3.5 minutes, not hours of retries across 135 batches.
 
 Together the two sources cover 97.55% of the universe, with no collisions (`notes.md`). The remaining 2.5% is mostly preferred shares and exchange-listed bonds.
 
@@ -148,6 +151,7 @@ Together the two sources cover 97.55% of the universe, with no collisions (`note
    - If the security holds a different open ticker, that is a **rename**: close the old listing and open the new one.
 2. **No FIGI match, but the ticker's open listing belongs to a security without a FIGI** (legacy rows before the first sync). It is the same security, and the FIGI is recorded. The exception is a CIK mismatch (below), which makes it rule 3.
    - **A legacy security that returns.** When no security holds the ticker open, a delisted security without a FIGI whose *last* listing had that ticker is the same security, and gets a new open listing (taichi's PSNYW, found by the parity run, 6.7). A CIK mismatch makes it rule 3. When two such securities share the last ticker, it is too ambiguous: rule 3.
+     - **Only within 365 days of the delisting.** A legacy security never gets a FIGI, because the vendors no longer list it. Without a limit, any company that lists under its ticker years later would revive it: the reuse this model exists to prevent. After the window, the ticker makes a new security. taichi has about 978 such rows; none can be revived after 2027-11-28.
 3. **Otherwise** it is a **new security.** If another security still holds the ticker's open listing, that listing is closed first. That is ticker reuse: the old security keeps its history and stops matching the ticker.
 
 **No usable FIGI: the CIK decides.** A ticker has no usable FIGI when neither source gives one, or when one FIGI is effective for two or more tickers in the same run (a collision, counted as `figi_collision`). For such a ticker:
@@ -170,11 +174,16 @@ CIK cannot tell apart two securities of one company (a share class reusing a sib
 - **Location.** `refdata/sync` lives in the marketstore binary, not in a plugin.
   - *Why:* both the massive plugin and the watchlist plugin consume its output, and a plugin's lifetime and config are its own.
   - *How it runs:* it runs when `sql.sync.enabled` is true and the instance is the master (no `replication.master_host`).
-- **Vendor clients.** They are ported from `fin`, plus OpenFIGI (new, D5): Massive reference tickers and ticker details (SIC), OpenFIGI mapping, Alpaca assets (raw JSON, so an exchange that is new to the vendor cannot fail the sync), the Nasdaq screener, Yahoo `quoteSummary` (`assetProfile`, with the cookie-and-crumb handshake that yfinance performs), and the Wikipedia index tables (`goquery`).
+- **Vendor clients.** They are ported from `fin`, plus OpenFIGI (new, D5): Massive reference tickers and ticker details (SIC), OpenFIGI mapping, Alpaca assets (raw JSON, so an exchange that is new to the vendor cannot fail the sync), the Nasdaq screener, Yahoo `quoteSummary` (`assetProfile`, with the cookie-and-crumb handshake that yfinance performs), and the Wikipedia index tables (parsed with `golang.org/x/net/html`).
+  - *Limits:* every request ends after 60 s, and a run after 3 h. A run that is cut short closes its `sync_run` row and releases the sync lock.
+  - *Secrets:* an error never carries a request URL. Massive's API key is a query parameter, and errors are logged and stored in `sync_run.error`, which the reader roles can read.
+  - *Yahoo's handshake:* when Yahoo refuses the crumb, no new handshake is tried for a wait that doubles (up to 5 minutes), and lookups in that time fail without a request. The 5% guard then skips classification.
   - *Where they live:* under `refdata/vendors/`, separate from `contrib/massive/api`, so the sync does not depend on a plugin package.
 - **Schedule.** Daily at `sql.sync.time` (America/New_York, default `01:30`). It also runs at startup when the last successful `sync_run` is older than 24 h. A run takes about 30 minutes, most of it Yahoo, and finishes well before the 03:00 overnight backfill and the 04:00 premarket.
+  - *"Successful"* means the universe phase succeeded. Each run records it in `sync_run.counts.universe_ok`.
+  - *The sync date* is the date in America/New_York, whatever the host's time zone. Listings and index memberships start and end on it. taichi is in America/Denver, where the 01:30 New York run happens the evening before.
 - **Phases and transactions:**
-  1. **Universe and identity:** one transaction.
+  1. **Universe and identity:** one transaction. The plan is made before it opens, because planning asks Massive for the details of each new security. The transaction first checks that the securities are still the ones the plan was made from; if not, it writes nothing and the run records the error.
   2. **Classification:** its own transaction.
   3. **Indexes:** their own transaction.
 
@@ -212,9 +221,11 @@ sql:
 ```
 
 - **No `mode` key.** Master or reader follows `replication.master_host` (`IsReplica()`), so the two settings cannot disagree.
-- **Typed API.** `refdata` exposes `Universe()` (a snapshot), `SubscribeUniverse()` (a channel of add/remove deltas), `Classifications()`, and `Coverage` (read and write for the massive plugin). Each universe entry carries the security id, the ticker and `first_listed`, which is what `SymbolInfo` holds today.
+- **Typed API.** `refdata` exposes `Universe()` (a snapshot), `SubscribeUniverse()` (the universe together with a channel of the add/remove deltas after it), `Classifications()`, and `Coverage` (read and write for the massive plugin).
+  - *Why the subscription returns the universe:* a subscriber that reads first and subscribes later misses a change published in between. The deltas are therefore relative to the universe the subscription returns, and a subscriber that read earlier applies `DiffUniverse(earlier, returned)`.
+  - *Opening:* the master calls `OpenAndMigrate`. Replicas and tools call `Open`, which never migrates. Each universe entry carries the security id, the ticker and `first_listed`, which is what `SymbolInfo` holds today.
 - **Process-wide instance.** Startup opens it, and `internal/di` wires it. Plugins get it from the public `refdata.Default()`, which returns nil when `refdata` is disabled. `marketstore-watchlists` is a separate module, so it cannot import `internal/di`. A plugin shares the host's package state (see Context), so `Default()` returns the host's instance.
-- **Backfill commands.** `backfill/flatfiles/cmd` and `backfill/rest/cmd` already parse the whole `mkts.yml`. They open their own instance from its `sql:` section with `refdata.Open`, check the schema version, never migrate, and use `Universe()` and `Coverage` instead of `FetchSymbolsFromDB` and `sync_queries`.
+- **Backfill commands.** `backfill/flatfiles/cmd` and `backfill/rest/cmd` already parse the whole `mkts.yml`. They open their own instance from its `sql:` section with `refdata.Open` (through `massiveconfig.OpenRefdata`), check the schema version, never migrate, and use `Universe()` and `Coverage` instead of `FetchSymbolsFromDB` and `sync_queries`.
 - **No SQL in config.** The removed keys (proposal, BREAKING) fail startup, and fail the backfill commands, with an error that names the key and its replacement, the same style as `backfill_adjusted` in `massive/raw-bars`.
 - **Startup on the master.** `refdata` opens before anything else and migrates. If Postgres is unreachable or a migration fails, startup fails with the error: a master without its reference data would ingest the wrong universe. systemd's `Restart=on-failure` (taichi: every 5 s) retries until Postgres is back. A replica never fails on the schema version: it logs the mismatch and starts.
 - **Without `sql:`,** `refdata` is disabled. The massive plugin then uses its static `symbols` list, and the aggregates are empty, as today without a DSN.
@@ -225,6 +236,9 @@ The massive plugin subscribes to universe deltas. The 01:30 sync normally finish
 - **Its symbol set.** The `SymbolInfos` and stream topics change under a lock. The 03:00 overnight backfill and the 03:58 connect read this set, so an added ticker is backfilled and streamed from then on, and a removed one is not.
 - **The live connection, when there is one.** It gets `AddTickers` for added tickers, plus a backfill request from `query_start` (or `first_listed`, if that is later). It gets `RemoveTickers` for removed tickers. That happens when a sync runs during extended hours, for example the stale-at-startup run.
 - **Removed tickers** keep their stored bars.
+- **A renamed ticker** arrives as the old ticker removed and the new one added, for the same security. Its coverage was reset by the sync (D4), so the backfill fetches the new ticker's whole history.
+
+The plugin reads the universe when it is built and subscribes when it runs. It applies the difference between the two first (D8), so a change in between is not lost.
 
 No restart or reconnect is needed. Split ingestion (`massive/split-ingestion`) tracks the same set.
 
@@ -267,6 +281,9 @@ This replaces the current stitched setup, and corrects the shared-table, branch-
 *Alternative:* keep `user` in `web` and use an unconstrained `owner_id` in `fin`. That loses referential integrity on every user-owned row.
 
 ## Risks / Trade-offs
+
+- **[A ticker added while the stream is live gets bars before its backfill]** → With flat files configured (taichi), history comes from the flat-file pass, which plans by coverage, so it is complete. Without flat files, the REST pass starts a symbol that has no coverage from its newest local bar, so such a ticker would get no history. Not fixed here: it needs a decision on that fallback (`backfillForward`).
+- **[The flat-file path re-downloads its last covered date]** → Known, and unchanged here (`notes.md`, 3.1): coverage timestamps mean a date in one path and an instant in the other. Reading them in UTC instead would make the REST path's 20:00 New York stamps read as the next day, and skip a day. It needs one meaning for both paths.
 
 - **[Yahoo's crumb handshake changes, and there is no yfinance to absorb it in Go]** → The handshake lives in one small client with a recorded-response test. A Yahoo outage only skips classification (D7), and the previous classification stays in place.
 - **[Porting the sync to Go loses `fin sync`'s verified behaviour]** → Parity test: restore the pre-cut-over dump twice. Run `fin sync` on one copy, still in the old layout. Migrate the other copy and run the Go sync on it. Then require identical universes and classifications before `fin sync` is removed.

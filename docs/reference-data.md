@@ -76,6 +76,12 @@ The main tables and views:
    It must be at fin revision `a3c5e7f9b1d2` first; the migration refuses
    any other and says how to get there.
 
+   A fresh database gets the tables and the few rows everything else builds
+   on (the `US` country and its currency, the `alpaca` broker, the `massive`
+   data vendor). Its universe is empty until the first sync, and the massive
+   plugin refuses an empty universe: run `tool refdata sync` once (see below)
+   before the first start with the plugin.
+
 3. **Then the Python side:** `uv run db upgrade head` in fa-techan migrates
    `fin`, then `web`. Both need `market` to exist.
 
@@ -129,9 +135,16 @@ each in its own transaction; a failed phase never undoes an earlier one:
    - **Identity:** a ticker is matched to a security by its composite FIGI
      (Massive's, else OpenFIGI's), then by the ticker's open listing, unless
      the CIK differs, which is ticker reuse. Otherwise it is a new security.
+     A security delisted before the first sync has no FIGI; it comes back
+     under its last ticker only within 365 days of its delisting.
+   - **A rename** (the same FIGI under another ticker) ends one listing and
+     starts another for the same security. Its backfill coverage is dropped,
+     because bars are stored by ticker: the new ticker is backfilled in full.
    - **Leaving:** a security gone from both vendors is delisted (its listing
      ends); one on only one vendor is deactivated (out of the universe, the
      listing kept). It comes back when it is on both again.
+   - **Dates:** listings and index memberships start and end on the date in
+     America/New_York, whatever the host's time zone.
    - The master's ingest follows the change at once, without a restart: the
      massive plugin subscribes new tickers, backfills their history and
      unsubscribes removed ones.
@@ -150,13 +163,27 @@ each in its own transaction; a failed phase never undoes an earlier one:
   than 5% of the equities.
 - **An index** whose source fails, or lists fewer than half its current
   members, stays as it was; the other indexes still sync.
+- **Time limits.** A vendor request ends after 60 seconds, and a run after
+  3 hours; such a run closes its `sync_run` row with the error.
+- **OpenFIGI** is optional. After three failed requests in a row the sync
+  stops asking it for that run, and the CIK decides those tickers.
+- **Yahoo.** When it refuses the handshake that every lookup needs, the sync
+  waits before another handshake (doubling, up to 5 minutes); the lookups in
+  that time fail, and the 5% rule skips classification.
+- **Secrets.** Errors name a vendor's host, never a request URL: Massive's
+  API key is a query parameter, and `sync_run.error` is readable by every
+  role that reads `market`.
 
 Each run is recorded in `market.sync_run`:
 
 ```sql
-SELECT started_at, finished_at - started_at AS took, error, counts->'universe'
+SELECT started_at, finished_at - started_at AS took, counts->'universe_ok' AS ok,
+       error, counts->'universe'
 FROM market.sync_run ORDER BY id DESC LIMIT 5;
 ```
+
+`counts.universe_ok` says whether the universe phase succeeded. The run at
+startup happens when the last run with it is more than 24 hours old.
 
 **On demand.** `tool refdata sync` runs it once with the `sql:` section of
 `mkts.yml`. `--dry-run` computes the same universe plan and prints every
@@ -168,4 +195,15 @@ universe changes. A sync already running makes the command fail.
 ```bash
 marketstore tool refdata sync --config mkts.yml --dry-run
 marketstore tool refdata sync --config mkts.yml
+```
+
+## Tests
+
+The package's tests run against a real Postgres. They need
+`REFDATA_TEST_DSN`, a URL-form DSN of a superuser (the bootstrap creates
+roles); each test creates and drops its own database. Without the variable
+they skip, and `make unit-test` passes without them.
+
+```bash
+REFDATA_TEST_DSN=postgres://tester@127.0.0.1:5432/postgres make refdata-test
 ```
