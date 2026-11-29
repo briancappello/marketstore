@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -252,4 +253,41 @@ func TestEveryVendorClientTimesOut(t *testing.T) {
 			t.Fatalf("%s: still waiting on a vendor that never answers", name)
 		}
 	}
+}
+
+// OpenFIGI is optional: when it is down, the lookup gives up after a few
+// requests instead of retrying every batch (1,300 tickers are 135 batches).
+func TestOpenFIGIStopsAskingWhenItIsDown(t *testing.T) {
+	var requests atomic.Int64
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	o := &OpenFIGI{BaseURL: srv.URL, APIKey: "key", Client: srv.Client(), retry: retry{attempts: 1}}
+	tickers := make([]string, 800) // 8 batches of 100 with a key
+	for i := range tickers {
+		tickers[i] = "T" + strconv.Itoa(i)
+	}
+
+	_, failed, err := o.Map(context.Background(), tickers)
+	require.NoError(t, err, "an outage is not an error")
+	assert.Equal(t, int64(maxFailedBatches), requests.Load(), "it stops asking")
+	assert.Len(t, failed, len(tickers), "every ticker is reported as not looked up")
+
+	// Failures that are not in a row do not end the lookup.
+	requests.Store(0)
+	flaky := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1)%2 == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var jobs []figiJob
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&jobs))
+		require.NoError(t, json.NewEncoder(w).Encode(make([]map[string]any, len(jobs))))
+	})
+	o.BaseURL, o.Client = flaky.URL, flaky.Client()
+	_, failed, err = o.Map(context.Background(), tickers)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8), requests.Load(), "every batch is asked")
+	assert.Len(t, failed, 400, "the four failed batches")
 }

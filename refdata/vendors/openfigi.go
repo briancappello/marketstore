@@ -21,8 +21,13 @@ type OpenFIGI struct {
 // NewOpenFIGI returns a client of the production API.
 func NewOpenFIGI(apiKey string) *OpenFIGI {
 	return &OpenFIGI{BaseURL: "https://api.openfigi.com", APIKey: apiKey, Client: newHTTPClient(),
-		retry: retry{attempts: 5, base: 15 * time.Second}}
+		retry: retry{attempts: 4, base: 10 * time.Second}}
 }
+
+// maxFailedBatches is how many requests in a row may fail before Map stops
+// asking. OpenFIGI is optional (design D5), so an outage must cost minutes,
+// not the hours that retrying every batch of 1,300 tickers would.
+const maxFailedBatches = 3
 
 // limits are OpenFIGI's: 25 requests a minute of 10 jobs without a key, 25
 // every 6 seconds of 100 jobs with one.
@@ -51,6 +56,8 @@ type figiResult struct {
 // in the result only when OpenFIGI names exactly one composite FIGI for it.
 // Lookups that fail even after retries are returned in failed; they are not
 // an error, because a missing FIGI only means the CIK decides (design D5).
+// After maxFailedBatches requests fail in a row, OpenFIGI is taken to be down:
+// the remaining tickers are returned in failed without being asked.
 // Only a cancelled ctx ends the lookup early, with ctx's error.
 func (o *OpenFIGI) Map(ctx context.Context, tickers []string) (found map[string]string, failed []string, err error) {
 	batch, interval := o.limits()
@@ -60,7 +67,12 @@ func (o *OpenFIGI) Map(ctx context.Context, tickers []string) (found map[string]
 		header.Set("X-OPENFIGI-APIKEY", o.APIKey)
 	}
 	var last time.Time
+	failedInARow := 0
 	for start := 0; start < len(tickers); start += batch {
+		if failedInARow >= maxFailedBatches {
+			failed = append(failed, tickers[start:]...)
+			break
+		}
 		chunk := tickers[start:min(start+batch, len(tickers))]
 		jobs := make([]figiJob, len(chunk))
 		for i, t := range chunk {
@@ -92,8 +104,10 @@ func (o *OpenFIGI) Map(ctx context.Context, tickers []string) (found map[string]
 		}
 		if reqErr != nil || len(results) != len(chunk) {
 			failed = append(failed, chunk...)
+			failedInARow++
 			continue
 		}
+		failedInARow = 0
 		for i, r := range results {
 			if r.Error != "" {
 				failed = append(failed, chunk[i])
