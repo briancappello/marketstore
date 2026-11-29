@@ -107,7 +107,8 @@ func printStatus(w goio.Writer, versions []refdata.Version) error {
 	for _, v := range versions {
 		state := "pending"
 		if v.Applied {
-			state = "applied " + v.AppliedAt.UTC().Format(time.RFC3339)
+			// Server-local wall time; goose stores no zone (see Version).
+			state = "applied " + v.AppliedAt.Format("2006-01-02 15:04:05")
 		}
 		_, err := fmt.Fprintf(w, "%5d  %-40s  %s\n", v.Version, v.Name, state)
 		errs = append(errs, err)

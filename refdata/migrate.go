@@ -39,9 +39,11 @@ func Migrations() fs.FS {
 
 // Version is one migration and whether the database has it.
 type Version struct {
-	Version   int64
-	Name      string
-	Applied   bool
+	Version int64
+	Name    string
+	Applied bool
+	// AppliedAt is the database server's wall-clock time: goose records it
+	// in a timestamp without a time zone, so its Location means nothing.
 	AppliedAt time.Time
 }
 
