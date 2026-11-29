@@ -530,3 +530,16 @@ fin `8b8ceb1` on `feat/refdata-schemas`, and fa-techan `uv.lock` follows.
 **Rollback**, if needed: restore the dump into a fresh database, `git -C ~/.local/share/marketstore reset --hard 7c7f5b87`, rebuild, restore `mkts.yml` from the backup, and check fin and fa-techan out at the commits above.
 
 **Found:** `tool refdata status` prints goose's `tstamp` (a `timestamp` without a time zone, in server-local time) with a `Z` suffix. Fixed separately.
+
+## 6.8 First real sync on taichi (2026-11-28, approved by the user)
+
+- **Yahoo cache.** Seeded `market.yahoo_profile_cache` from taichi's `~/.fin/yahoo-info.jsonl`: 6,393 answers from today's `fin sync`, the inputs that classification used. They expire at about 06:20 UTC, so the 01:30 ET run fetches Yahoo live.
+- **Dry run** (329 s), shown to the user: universe 0 added, delisted or deactivated, with 12,037 identities to record; classification 0 changes over 6,154 equities; indexes 0 changes.
+- **First real run** (`sync_run` 1, 5 min 32 s, no error):
+  - FIGIs or CIKs recorded on 12,037 securities; in the universe, 11,721 of 12,016 have a FIGI and 10,116 a CIK.
+  - 350 stale Alpaca rows marked untradable.
+  - Classification: 18 rows changed, all new SIC codes.
+  - Indexes unchanged.
+  - These are the same numbers as the run on the migrated copy (6.6).
+- **Schedule:** `sql.sync.enabled: true`, then a restart. The log shows `[refsync] next sync at 2026-11-29T01:30:00-05:00`, with no sync at startup (the last run is fresh). The plugins reloaded as before, and p1 is at lag 0.
+- **Open:** check the 01:30 run's `sync_run` row (with live Yahoo) and, on the next new listing, that it streams before 04:00 without a restart and gets backfilled.
