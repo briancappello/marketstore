@@ -86,6 +86,11 @@ type Input struct {
 
 // Build plans the universe phase (design D5, D7; specs refdata/securities and
 // refdata/universe-sync).
+//
+// Identity comes first, in two passes: a ticker whose FIGI a security has is
+// that security (rule 1), and those matches win. The other tickers are decided
+// by who holds them (rule 2 and the CIK rule) or are new securities (rule 3).
+// Only then is it decided, per security, who leaves the universe.
 func Build(in Input) Plan {
 	counts := map[string]int{"massive": len(in.Massive), "alpaca": len(in.Alpaca)}
 	universe := 0
@@ -98,189 +103,251 @@ func Build(in Input) Plan {
 		return Plan{Aborted: reason, Counts: counts}
 	}
 
-	byID := map[int64]*Known{}
-	byFIGI := map[string]*Known{}
-	byTicker := map[string]*Known{}
-	// Legacy securities (no FIGI) delisted within legacyReturnWindow, by
-	// their last ticker; nil when several share one, which is too ambiguous
-	// to match.
-	legacyByLast := map[string]*Known{}
+	b := newPlanner(in, counts)
+	unresolved := b.matchByFIGI()
+	news := b.matchByTicker(unresolved)
+	b.closeTakenTickers()
+	b.planRenames()
+	b.planNewSecurities(news)
+	b.planDepartures()
+	return b.finish()
+}
+
+// planner holds the state of one Build.
+type planner struct {
+	in     Input
+	counts map[string]int
+	plan   Plan
+
+	byID     map[int64]*Known
+	byFIGI   map[string]*Known
+	byTicker map[string]*Known // by open ticker
+	// legacyByLast: legacy securities (no FIGI) delisted within
+	// legacyReturnWindow, by their last ticker; nil when several share one,
+	// which is too ambiguous to match.
+	legacyByLast map[string]*Known
+
+	tradable map[string]bool   // Alpaca symbols that are tradable
+	onAlpaca map[string]string // Alpaca symbol -> exchange
+
+	massive []vendors.MassiveTicker // sorted by ticker, so the plan is deterministic
+	figiOf  map[string]string       // ticker -> effective FIGI
+	uses    map[string]int          // FIGI -> tickers it is effective for
+
+	claimed map[int64]string // security -> the Massive ticker it now holds
+	closed  map[int64]bool   // securities that lose their ticker to another
+}
+
+func newPlanner(in Input, counts map[string]int) *planner {
+	b := &planner{
+		in: in, counts: counts, plan: Plan{Counts: counts},
+		byID: map[int64]*Known{}, byFIGI: map[string]*Known{}, byTicker: map[string]*Known{},
+		legacyByLast: map[string]*Known{},
+		tradable:     map[string]bool{}, onAlpaca: map[string]string{},
+		figiOf: map[string]string{}, uses: map[string]int{},
+		claimed: map[int64]string{}, closed: map[int64]bool{},
+	}
 	recent := func(k *Known) bool {
 		return in.Today.IsZero() || k.LastEnded.IsZero() || in.Today.Sub(k.LastEnded) <= legacyReturnWindow
 	}
 	for i := range in.Known {
 		k := &in.Known[i]
 		if k.OpenTicker == "" && k.LastTicker != "" && k.CompositeFIGI == "" && recent(k) {
-			if _, dup := legacyByLast[k.LastTicker]; dup {
-				legacyByLast[k.LastTicker] = nil
+			if _, dup := b.legacyByLast[k.LastTicker]; dup {
+				b.legacyByLast[k.LastTicker] = nil
 			} else {
-				legacyByLast[k.LastTicker] = k
+				b.legacyByLast[k.LastTicker] = k
 			}
 		}
-		byID[k.ID] = k
+		b.byID[k.ID] = k
 		if k.CompositeFIGI != "" {
-			byFIGI[k.CompositeFIGI] = k
+			b.byFIGI[k.CompositeFIGI] = k
 		}
 		if k.OpenTicker != "" {
-			byTicker[k.OpenTicker] = k
+			b.byTicker[k.OpenTicker] = k
 		}
 	}
-	tradable := map[string]bool{}
-	onAlpaca := map[string]string{} // symbol -> exchange
 	for _, a := range in.Alpaca {
-		onAlpaca[a.Symbol] = a.Exchange
+		b.onAlpaca[a.Symbol] = a.Exchange
 		if a.Tradable {
-			tradable[a.Symbol] = true
+			b.tradable[a.Symbol] = true
 		}
 	}
 
-	massive := append([]vendors.MassiveTicker(nil), in.Massive...)
-	sort.Slice(massive, func(i, j int) bool { return massive[i].Ticker < massive[j].Ticker })
-
-	// Effective FIGI, and FIGIs effective for more than one ticker.
-	figiOf := map[string]string{}
-	uses := map[string]int{}
-	for _, t := range massive {
+	b.massive = append([]vendors.MassiveTicker(nil), in.Massive...)
+	sort.Slice(b.massive, func(i, j int) bool { return b.massive[i].Ticker < b.massive[j].Ticker })
+	for _, t := range b.massive {
 		f := t.CompositeFIGI
 		if f == "" {
 			f = in.OpenFIGI[t.Ticker]
 		}
 		if f != "" {
-			figiOf[t.Ticker] = f
-			uses[f]++
+			b.figiOf[t.Ticker] = f
+			b.uses[f]++
 		}
 	}
-	usable := func(t string) string {
-		f := figiOf[t]
-		if f == "" || uses[f] > 1 {
-			return ""
-		}
-		return f
+	return b
+}
+
+// usableFIGI is the ticker's effective FIGI, unless the ticker has none or
+// shares it with another ticker in this run (a collision).
+func (b *planner) usableFIGI(ticker string) string {
+	f := b.figiOf[ticker]
+	if f == "" || b.uses[f] > 1 {
+		return ""
 	}
+	return f
+}
 
-	p := Plan{Counts: counts}
-	claimed := map[int64]string{} // security -> the Massive ticker it now holds
-	closed := map[int64]bool{}
-	var unresolved []vendors.MassiveTicker
-
-	// Pass 1: FIGI matches (rule 1). They win over ticker matches.
-	for _, t := range massive {
-		if uses[figiOf[t.Ticker]] > 1 {
-			counts["figi_collision"]++
+// matchByFIGI is pass 1 (rule 1): a ticker whose usable FIGI a security has
+// is that security. It returns the tickers it did not match.
+func (b *planner) matchByFIGI() (unresolved []vendors.MassiveTicker) {
+	for _, t := range b.massive {
+		if b.uses[b.figiOf[t.Ticker]] > 1 {
+			b.counts["figi_collision"]++
 		}
-		f := usable(t.Ticker)
-		k := byFIGI[f]
-		if f == "" || k == nil || claimed[k.ID] != "" {
+		f := b.usableFIGI(t.Ticker)
+		k := b.byFIGI[f]
+		if f == "" || k == nil || b.claimed[k.ID] != "" {
 			unresolved = append(unresolved, t)
 			continue
 		}
-		claimed[k.ID] = t.Ticker
+		b.claimed[k.ID] = t.Ticker
 		if k.CIK == "" && t.CIK != "" {
-			p.Identity = append(p.Identity, Identity{ID: k.ID, CIK: t.CIK})
+			b.plan.Identity = append(b.plan.Identity, Identity{ID: k.ID, CIK: t.CIK})
 		}
 	}
+	return unresolved
+}
 
-	// Pass 2: the rest, by the ticker's open listing (rule 2, the CIK rule)
-	// or as new securities (rule 3).
-	var news []vendors.MassiveTicker
+// matchByTicker is pass 2: the tickers no FIGI matched, decided by the
+// ticker's open listing (rule 2, the CIK rule). It returns the tickers that
+// are new securities (rule 3).
+func (b *planner) matchByTicker(unresolved []vendors.MassiveTicker) (news []vendors.MassiveTicker) {
 	for _, t := range unresolved {
-		f := usable(t.Ticker)
-		holder := byTicker[t.Ticker]
-		if holder != nil && claimed[holder.ID] != "" {
-			holder = nil // already claimed by a FIGI under another ticker
-		}
-		// No open holder: a recently delisted legacy security (no FIGI, so
-		// rule 1 cannot find it) whose last ticker this is comes back, unless
-		// its CIK differs. fin sync matched such returns by ticker alone.
-		if returning := legacyByLast[t.Ticker]; byTicker[t.Ticker] == nil && returning != nil &&
-			claimed[returning.ID] == "" && !(returning.CIK != "" && t.CIK != "" && returning.CIK != t.CIK) {
-			claimed[returning.ID] = t.Ticker
-			id := Identity{ID: returning.ID, CompositeFIGI: f}
-			if returning.CIK == "" {
-				id.CIK = t.CIK
-			}
-			if id.CompositeFIGI != "" || id.CIK != "" {
-				p.Identity = append(p.Identity, id)
-			}
-			if f == "" {
-				counts["identity_unverified"]++
-			}
+		f := b.usableFIGI(t.Ticker)
+		if b.legacyReturns(t, f) {
 			continue
+		}
+		holder := b.byTicker[t.Ticker]
+		if holder != nil && b.claimed[holder.ID] != "" {
+			holder = nil // already claimed by a FIGI under another ticker
 		}
 		cikDiffers := holder != nil && holder.CIK != "" && t.CIK != "" && holder.CIK != t.CIK
 
 		switch {
 		case f != "" && holder != nil && holder.CompositeFIGI == "" && !cikDiffers:
 			// Rule 2: a legacy row without a FIGI; record it.
-			claimed[holder.ID] = t.Ticker
+			b.claimed[holder.ID] = t.Ticker
 			id := Identity{ID: holder.ID, CompositeFIGI: f}
 			if holder.CIK == "" {
 				id.CIK = t.CIK
 			}
-			p.Identity = append(p.Identity, id)
+			b.plan.Identity = append(b.plan.Identity, id)
 		case f == "" && holder != nil && !cikDiffers:
 			// No usable FIGI: the same security as the open listing.
-			claimed[holder.ID] = t.Ticker
-			counts["identity_unverified"]++
+			b.claimed[holder.ID] = t.Ticker
+			b.counts["identity_unverified"]++
 			if holder.CIK == "" && t.CIK != "" {
-				p.Identity = append(p.Identity, Identity{ID: holder.ID, CIK: t.CIK})
+				b.plan.Identity = append(b.plan.Identity, Identity{ID: holder.ID, CIK: t.CIK})
 			}
 		default:
 			// Rule 3 or a CIK change: a new security. A holder of the
 			// ticker loses it: ticker reuse.
 			if holder != nil {
-				closed[holder.ID] = true
-				counts["reused"]++
+				b.closed[holder.ID] = true
+				b.counts["reused"]++
 			}
 			// A changed CIK is evidence of a different company: that new
 			// security is verified. Any other one without a FIGI is not.
 			if f == "" && !cikDiffers {
-				counts["identity_unverified"]++
+				b.counts["identity_unverified"]++
 			}
 			news = append(news, t)
 		}
 	}
+	return news
+}
 
-	// A ticker claimed by one security cannot stay open for another: after
-	// a FIGI-matched rename to X, X's previous holder loses it.
-	for id, ticker := range claimed {
-		if holder := byTicker[ticker]; holder != nil && holder.ID != id && claimed[holder.ID] == "" && !closed[holder.ID] {
-			closed[holder.ID] = true
-			counts["reused"]++
+// legacyReturns handles a ticker that no security holds open: a recently
+// delisted legacy security (no FIGI, so rule 1 cannot find it) whose last
+// ticker this is comes back, unless its CIK differs. fin sync matched such
+// returns by ticker alone. f is the ticker's usable FIGI.
+func (b *planner) legacyReturns(t vendors.MassiveTicker, f string) bool {
+	returning := b.legacyByLast[t.Ticker]
+	if b.byTicker[t.Ticker] != nil || returning == nil || b.claimed[returning.ID] != "" {
+		return false
+	}
+	if returning.CIK != "" && t.CIK != "" && returning.CIK != t.CIK {
+		return false
+	}
+	b.claimed[returning.ID] = t.Ticker
+	id := Identity{ID: returning.ID, CompositeFIGI: f}
+	if returning.CIK == "" {
+		id.CIK = t.CIK
+	}
+	if id.CompositeFIGI != "" || id.CIK != "" {
+		b.plan.Identity = append(b.plan.Identity, id)
+	}
+	if f == "" {
+		b.counts["identity_unverified"]++
+	}
+	return true
+}
+
+// closeTakenTickers: a ticker claimed by one security cannot stay open for
+// another. After a FIGI-matched rename to X, X's previous holder loses it.
+func (b *planner) closeTakenTickers() {
+	for id, ticker := range b.claimed {
+		holder := b.byTicker[ticker]
+		if holder != nil && holder.ID != id && b.claimed[holder.ID] == "" && !b.closed[holder.ID] {
+			b.closed[holder.ID] = true
+			b.counts["reused"]++
 		}
 	}
+}
 
-	// Renames and returns: claimed securities whose open ticker differs.
-	for id, ticker := range claimed {
-		k := byID[id]
-		if k.OpenTicker != ticker {
-			p.Rename = append(p.Rename, Rename{ID: id, From: k.OpenTicker, To: ticker})
-			if k.OpenTicker == "" {
-				counts["returned"]++
-			} else {
-				counts["renamed"]++
-			}
-		}
-	}
-
-	// New securities: only those in the target universe (fin sync's rule).
-	for _, t := range news {
-		if !tradable[t.Ticker] {
+// planRenames: claimed securities whose open ticker differs are renamed, or
+// return when they had none.
+func (b *planner) planRenames() {
+	for id, ticker := range b.claimed {
+		k := b.byID[id]
+		if k.OpenTicker == ticker {
 			continue
 		}
-		f := usable(t.Ticker)
-		p.New = append(p.New, NewSecurity{
+		b.plan.Rename = append(b.plan.Rename, Rename{ID: id, From: k.OpenTicker, To: ticker})
+		if k.OpenTicker == "" {
+			b.counts["returned"]++
+		} else {
+			b.counts["renamed"]++
+		}
+	}
+}
+
+// planNewSecurities creates only those in the target universe (fin sync's
+// rule): on Massive and tradable on Alpaca.
+func (b *planner) planNewSecurities(news []vendors.MassiveTicker) {
+	for _, t := range news {
+		if !b.tradable[t.Ticker] {
+			continue
+		}
+		b.plan.New = append(b.plan.New, NewSecurity{
 			Ticker: t.Ticker, Name: t.Name, Kind: vendors.KindOfType[t.Type],
-			CompositeFIGI: f, CIK: t.CIK, ShareClassFIGI: t.ShareClassFIGI,
-			MIC: t.PrimaryExchange, AlpacaExchange: onAlpaca[t.Ticker],
+			CompositeFIGI: b.usableFIGI(t.Ticker), CIK: t.CIK, ShareClassFIGI: t.ShareClassFIGI,
+			MIC: t.PrimaryExchange, AlpacaExchange: b.onAlpaca[t.Ticker],
 		})
 	}
+}
 
-	// Delisting and deactivation, per security, after identity.
-	for i := range in.Known {
-		k := &in.Known[i]
-		if ticker, ok := claimed[k.ID]; ok {
-			want := tradable[ticker]
+// planDepartures decides, per security and after identity, who is delisted,
+// deactivated or reactivated.
+func (b *planner) planDepartures() {
+	p := &b.plan
+	for i := range b.in.Known {
+		k := &b.in.Known[i]
+		if ticker, ok := b.claimed[k.ID]; ok {
+			// On Massive: in the universe exactly when tradable on Alpaca.
+			want := b.tradable[ticker]
 			switch {
 			case want && !k.InUniverse:
 				p.Reactivate = append(p.Reactivate, k.ID)
@@ -292,13 +359,13 @@ func Build(in Input) Plan {
 		if k.OpenTicker == "" {
 			continue // already delisted, and not back
 		}
-		_, alpacaHas := onAlpaca[k.OpenTicker]
-		if closed[k.ID] || !alpacaHas {
+		_, alpacaHas := b.onAlpaca[k.OpenTicker]
+		if b.closed[k.ID] || !alpacaHas {
 			// Gone from both vendors, or its ticker now belongs to another
 			// security: the listing ends.
 			p.Close = append(p.Close, k.ID)
-			if !closed[k.ID] {
-				counts["delisted"]++
+			if !b.closed[k.ID] {
+				b.counts["delisted"]++
 			}
 			continue
 		}
@@ -306,16 +373,21 @@ func Build(in Input) Plan {
 			p.Deactivate = append(p.Deactivate, k.ID) // on Alpaca only
 		}
 	}
+}
 
+// finish sorts the plan, so that it does not depend on map order, and totals
+// the counts.
+func (b *planner) finish() Plan {
+	p := b.plan
 	sortIDs(p.Close)
 	sortIDs(p.Deactivate)
 	sortIDs(p.Reactivate)
 	sort.Slice(p.Rename, func(i, j int) bool { return p.Rename[i].To < p.Rename[j].To })
 	sort.Slice(p.Identity, func(i, j int) bool { return p.Identity[i].ID < p.Identity[j].ID })
-	counts["identity_recorded"] = len(p.Identity)
-	counts["added"] = len(p.New)
-	counts["deactivated"] = len(p.Deactivate)
-	counts["reactivated"] = len(p.Reactivate)
+	b.counts["identity_recorded"] = len(p.Identity)
+	b.counts["added"] = len(p.New)
+	b.counts["deactivated"] = len(p.Deactivate)
+	b.counts["reactivated"] = len(p.Reactivate)
 	return p
 }
 
