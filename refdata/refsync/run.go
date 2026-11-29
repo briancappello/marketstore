@@ -265,7 +265,7 @@ func (r *Runner) universe(ctx context.Context, dry bool, massive []vendors.Massi
 			return err
 		}
 		plan := Build(Input{Known: known, Massive: massive, OpenFIGI: figis, Alpaca: alpaca,
-			MinVendorFraction: r.MinVendorFraction})
+			MinVendorFraction: r.MinVendorFraction, Today: syncDate(r.now())})
 		for k, v := range plan.Counts {
 			rep.UniverseCounts[k] = v
 		}

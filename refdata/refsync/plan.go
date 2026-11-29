@@ -7,6 +7,7 @@ package refsync
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/alpacahq/marketstore/v4/refdata/vendors"
 )
@@ -19,9 +20,18 @@ type Known struct {
 	InUniverse    bool
 	// OpenTicker is the ticker of its open listing; empty when delisted.
 	OpenTicker string
-	// LastTicker is a delisted security's last ticker.
+	// LastTicker is a delisted security's last ticker, and LastEnded the
+	// date that listing ended (zero when unknown).
 	LastTicker string
+	LastEnded  time.Time
 }
+
+// legacyReturnWindow is how long after its delisting a legacy security (one
+// without a FIGI) may come back under its last ticker. Such a security never
+// gets a FIGI, because the vendors no longer list it. Without a limit, any
+// company that takes the ticker years later would revive it, which is the
+// ticker reuse this model exists to prevent (design D5).
+const legacyReturnWindow = 365 * 24 * time.Hour
 
 // NewSecurity is a security to create, with an open listing for Ticker.
 type NewSecurity struct {
@@ -70,6 +80,8 @@ type Input struct {
 	// MinVendorFraction: a vendor list smaller than this share of the current
 	// universe aborts the plan.
 	MinVendorFraction float64
+	// Today is the sync date, for legacyReturnWindow. Zero applies no window.
+	Today time.Time
 }
 
 // Build plans the universe phase (design D5, D7; specs refdata/securities and
@@ -89,12 +101,16 @@ func Build(in Input) Plan {
 	byID := map[int64]*Known{}
 	byFIGI := map[string]*Known{}
 	byTicker := map[string]*Known{}
-	// Delisted legacy securities (no FIGI) by their last ticker; nil when
-	// several share one, which is too ambiguous to match.
+	// Legacy securities (no FIGI) delisted within legacyReturnWindow, by
+	// their last ticker; nil when several share one, which is too ambiguous
+	// to match.
 	legacyByLast := map[string]*Known{}
+	recent := func(k *Known) bool {
+		return in.Today.IsZero() || k.LastEnded.IsZero() || in.Today.Sub(k.LastEnded) <= legacyReturnWindow
+	}
 	for i := range in.Known {
 		k := &in.Known[i]
-		if k.OpenTicker == "" && k.LastTicker != "" && k.CompositeFIGI == "" {
+		if k.OpenTicker == "" && k.LastTicker != "" && k.CompositeFIGI == "" && recent(k) {
 			if _, dup := legacyByLast[k.LastTicker]; dup {
 				legacyByLast[k.LastTicker] = nil
 			} else {
@@ -173,9 +189,9 @@ func Build(in Input) Plan {
 		if holder != nil && claimed[holder.ID] != "" {
 			holder = nil // already claimed by a FIGI under another ticker
 		}
-		// No open holder: a delisted legacy security (no FIGI, so rule 1
-		// cannot find it) whose last ticker this is comes back, unless its
-		// CIK differs. fin sync matched such returns by ticker alone.
+		// No open holder: a recently delisted legacy security (no FIGI, so
+		// rule 1 cannot find it) whose last ticker this is comes back, unless
+		// its CIK differs. fin sync matched such returns by ticker alone.
 		if returning := legacyByLast[t.Ticker]; byTicker[t.Ticker] == nil && returning != nil &&
 			claimed[returning.ID] == "" && !(returning.CIK != "" && t.CIK != "" && returning.CIK != t.CIK) {
 			claimed[returning.ID] = t.Ticker
@@ -216,7 +232,9 @@ func Build(in Input) Plan {
 				closed[holder.ID] = true
 				counts["reused"]++
 			}
-			if f == "" {
+			// A changed CIK is evidence of a different company: that new
+			// security is verified. Any other one without a FIGI is not.
+			if f == "" && !cikDiffers {
 				counts["identity_unverified"]++
 			}
 			news = append(news, t)

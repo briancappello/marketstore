@@ -3,6 +3,7 @@ package refsync
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -183,7 +184,7 @@ func TestOpenFIGIDownFallsBackToCIK(t *testing.T) {
 	known := []Known{{ID: 1, CIK: "C1", InUniverse: true, OpenTicker: "AAA"},
 		{ID: 2, CIK: "C2", InUniverse: true, OpenTicker: "BBB"}}
 	p := build(known, []vendors.MassiveTicker{mt("AAA", "", "C1"), mt("BBB", "", "C3")}, tradable("AAA", "BBB"))
-	assert.Equal(t, 2, p.Counts["identity_unverified"])
+	assert.Equal(t, 1, p.Counts["identity_unverified"], "AAA only: BBB's changed CIK is evidence")
 	assert.Equal(t, []int64{2}, p.Close, "BBB's CIK changed: reuse")
 	assert.Equal(t, []string{"BBB"}, newTickers(p))
 }
@@ -234,4 +235,32 @@ func TestADelistedSecurityWithAFIGIReturnsOnlyByItsFIGI(t *testing.T) {
 	known := []Known{{ID: 1, CompositeFIGI: "F1", LastTicker: "XYZ"}}
 	p := build(known, []vendors.MassiveTicker{mt("XYZ", "F2", "")}, tradable("XYZ"))
 	assert.Equal(t, []string{"XYZ"}, newTickers(p))
+}
+
+// A legacy security never gets a FIGI, because the vendors no longer list it.
+// Long after its delisting, its ticker belongs to whoever lists under it.
+func TestALegacyReturnAfterAYearIsANewSecurity(t *testing.T) {
+	today := time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC)
+	massive := []vendors.MassiveTicker{mt("OLDCO", "F9", "C9")}
+	plan := func(ended time.Time) Plan {
+		return Build(Input{
+			Known:   []Known{{ID: 7, LastTicker: "OLDCO", LastEnded: ended}},
+			Massive: massive, Alpaca: tradable("OLDCO"), MinVendorFraction: 0.5, Today: today,
+		})
+	}
+
+	p := plan(time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)) // 19 months ago
+	assert.Equal(t, []string{"OLDCO"}, newTickers(p), "a new security")
+	assert.Empty(t, p.Rename, "the old one is not revived")
+	assert.Empty(t, p.Identity)
+
+	p = plan(time.Date(2027, 11, 28, 0, 0, 0, 0, time.UTC)) // 3 months ago
+	assert.Empty(t, p.New)
+	assert.Equal(t, []Rename{{ID: 7, From: "", To: "OLDCO"}}, p.Rename, "a recent delisting still returns")
+}
+
+func TestANewSecurityWithoutAFIGIIsUnverified(t *testing.T) {
+	p := build(nil, []vendors.MassiveTicker{mt("NOFIGI", "", "C1")}, tradable("NOFIGI"))
+	assert.Equal(t, []string{"NOFIGI"}, newTickers(p))
+	assert.Equal(t, 1, p.Counts["identity_unverified"])
 }

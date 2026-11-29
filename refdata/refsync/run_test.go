@@ -390,3 +390,23 @@ func TestARenameResetsCoverageAndAReturnKeepsIt(t *testing.T) {
 	require.Equal(t, []string{"-> GONE"}, rep.Renamed)
 	assert.Equal(t, []int64{2}, covered(), "a return under the same ticker keeps its coverage")
 }
+
+func TestLoadKnownReadsWhenADelistedSecurityLastListed(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	_, err := p.Exec(ctx, `
+		INSERT INTO market.security (id, kind, name, in_universe, market_id) VALUES (3, 'equity', 'Old', false, 1);
+		INSERT INTO market.security_listing (security_id, ticker, valid_from, valid_to) VALUES
+			(3, 'OLDER', '2019-01-02', '2020-06-01'), (3, 'OLDCO', '2020-06-01', '2026-08-02')`)
+	require.NoError(t, err)
+	known, err := LoadKnown(ctx, p)
+	require.NoError(t, err)
+	byID := map[int64]Known{}
+	for _, k := range known {
+		byID[k.ID] = k
+	}
+	assert.Equal(t, "OLDCO", byID[3].LastTicker)
+	assert.Equal(t, time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC), byID[3].LastEnded.UTC())
+	assert.Equal(t, "AAPL", byID[1].OpenTicker)
+	assert.True(t, byID[1].LastEnded.IsZero(), "a listed security has no last listing")
+}
