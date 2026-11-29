@@ -17,11 +17,8 @@ import (
 func seedUniverse(t *testing.T, dsn string) {
 	t.Helper()
 	_, err := refdatatest.Open(t, dsn).Exec(`
-		INSERT INTO market.currency (id, iso_code, iso_name) VALUES (1, 'USD', 'United States dollar');
-		INSERT INTO market.country (id, iso_code, iso_code3, iso_name, currency_id) VALUES (1, 'US', 'USA', 'United States', 1);
 		INSERT INTO market.exchange (id, abbrev, name) VALUES (1, 'NYSE', 'New York Stock Exchange');
 		INSERT INTO market.market (id, abbrev, name, country_id, exchange_id) VALUES (1, 'NYSE', 'NYSE', 1, 1);
-		INSERT INTO market.data_vendor (id, key, name, priority) VALUES (1, 'massive', 'Massive', 1);
 		INSERT INTO market.security (id, kind, name, in_universe, market_id, first_listed) VALUES
 			(11, 'equity', 'Coinbase', true, 1, '2021-04-14'),
 			(12, 'etf', 'SPDR S&P 500', true, 1, NULL),

@@ -27,8 +27,6 @@ func migratedDSN(t *testing.T) (string, *sql.DB) {
 	require.NoError(t, bootstrapAndMigrate(t, dsn))
 	db := refdatatest.Open(t, refdatatest.AsRole(t, dsn, refdata.OwnerRole))
 	_, err := db.Exec(`
-		INSERT INTO market.currency (id, iso_code, iso_name) VALUES (1, 'USD', 'United States dollar');
-		INSERT INTO market.country (id, iso_code, iso_code3, iso_name, currency_id) VALUES (1, 'US', 'USA', 'United States', 1);
 		INSERT INTO market.exchange (id, abbrev, name) VALUES (1, 'NYSE', 'New York Stock Exchange');
 		INSERT INTO market.market (id, abbrev, name, country_id, exchange_id) VALUES (1, 'NYSE', 'NYSE', 1, 1);`)
 	require.NoError(t, err)

@@ -131,8 +131,6 @@ func TestCoverageReadsAndExtendsTheWindow(t *testing.T) {
 	s, db := openStore(t)
 	ctx := context.Background()
 	security(t, db, 1, "equity", true)
-	_, err := db.Exec(`INSERT INTO market.data_vendor (id, key, name, priority) VALUES (1, 'massive', 'Massive', 1)`)
-	require.NoError(t, err)
 	cov := s.Coverage("massive")
 
 	w, err := cov.Read(ctx, 1, "1Min")
@@ -191,4 +189,11 @@ func TestRefreshEveryDeliversChanges(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// Coverage needs its data vendor's row; the migrations create it.
+func TestCoverageWorksOnAFreshDatabase(t *testing.T) {
+	s, db := openStore(t)
+	security(t, db, 1, "equity", true)
+	require.NoError(t, s.Coverage("massive").ExtendNewest(context.Background(), 1, "1D", time.Now()))
 }

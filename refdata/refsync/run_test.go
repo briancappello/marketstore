@@ -59,13 +59,9 @@ func runDB(t *testing.T) (admin string, p *pgxpool.Pool) {
 	require.NoError(t, err)
 	t.Cleanup(p.Close)
 	_, err = p.Exec(context.Background(), `
-		INSERT INTO market.currency (id, iso_code, iso_name) VALUES (1, 'USD', 'United States dollar');
-		INSERT INTO market.country (id, iso_code, iso_code3, iso_name, currency_id) VALUES (1, 'US', 'USA', 'United States', 1);
 		INSERT INTO market.exchange (id, abbrev, name) VALUES (1, 'NASDAQ', 'NASDAQ');
 		INSERT INTO market.market (id, abbrev, name, country_id, exchange_id) VALUES
 			(1, 'NASDAQ', 'NASDAQ', 1, 1), (2, 'NASDAQ_GS', 'NASDAQ Global Select Market', 1, 1);
-		INSERT INTO market.broker (id, key, name, priority) VALUES (1, 'alpaca', 'Alpaca', 1);
-		INSERT INTO market.data_vendor (id, key, name, priority) VALUES (1, 'massive', 'Massive', 1);
 		INSERT INTO market.security (id, kind, name, in_universe, market_id, composite_figi) VALUES
 			(1, 'equity', 'Apple', true, 1, 'F1'), (2, 'equity', 'Gone', true, 1, 'F2');
 		INSERT INTO market.security_listing (security_id, ticker) VALUES (1, 'AAPL'), (2, 'GONE');
@@ -268,4 +264,23 @@ func TestNextRun(t *testing.T) {
 		require.NoError(t, err, name)
 		assert.True(t, got.Equal(tc.want), "%s: got %v, want %v", name, got, tc.want)
 	}
+}
+
+// A database that only the bootstrap and the migrations have touched: the
+// sync fills it (spec refdata/universe-sync, "Empty database").
+func TestASyncPopulatesAFreshDatabase(t *testing.T) {
+	_, owner := refdatatest.NewMigrated(t)
+	p, err := pgxpool.New(context.Background(), owner)
+	require.NoError(t, err)
+	t.Cleanup(p.Close)
+	ctx := context.Background()
+
+	rep, err := runner(p, bothFound).Run(ctx, false)
+	require.NoError(t, err)
+	assert.Empty(t, rep.Errors)
+	assert.Equal(t, map[string]string{"AAPL": "NASDAQ_GS", "NEWCO": "NASDAQ_GS", "TEXAS": "TXSE"}, universe(t, p))
+
+	var tradable int
+	require.NoError(t, p.QueryRow(ctx, "SELECT count(*) FROM market.broker_tradability WHERE is_tradable").Scan(&tradable))
+	assert.Equal(t, 3, tradable, "the alpaca broker exists, so tradability is recorded")
 }

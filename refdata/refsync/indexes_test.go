@@ -17,8 +17,6 @@ func indexDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	p := pool(t)
 	_, err := p.Exec(context.Background(), `
-		INSERT INTO market.currency (id, iso_code, iso_name) VALUES (1, 'USD', 'United States dollar');
-		INSERT INTO market.country (id, iso_code, iso_code3, iso_name, currency_id) VALUES (1, 'US', 'USA', 'United States', 1);
 		INSERT INTO market.exchange (id, abbrev, name) VALUES (1, 'NYSE', 'NYSE');
 		INSERT INTO market.market (id, abbrev, name, country_id, exchange_id) VALUES (1, 'NYSE', 'NYSE', 1, 1);
 		INSERT INTO market.security (id, kind, name, in_universe, market_id) VALUES
