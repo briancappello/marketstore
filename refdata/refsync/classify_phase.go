@@ -31,6 +31,8 @@ type ClassifyInput struct {
 	Workers          int
 	RetryPause       time.Duration
 	Now              func() time.Time
+	// Dry computes the changes without writing them.
+	Dry bool
 }
 
 // ClassifyReport is the phase's outcome, for the run's record.
@@ -157,6 +159,10 @@ func ClassifyUniverse(ctx context.Context, in ClassifyInput) (ClassifyReport, er
 	}
 	decided := Classify(tickers, yahoo, failed, sic, in.NasdaqIndustries, current)
 
+	if in.Dry {
+		rep.Apply = dryApply(decided, current)
+		return rep, nil
+	}
 	err = pgx.BeginFunc(ctx, in.Pool, func(tx pgx.Tx) error {
 		res, err := Apply(ctx, tx, ids, decided, sic, now())
 		rep.Apply = res
@@ -166,4 +172,17 @@ func ClassifyUniverse(ctx context.Context, in ClassifyInput) (ClassifyReport, er
 		return rep, fmt.Errorf("write classifications: %w", err)
 	}
 	return rep, nil
+}
+
+// dryApply counts what Apply would change, by comparing names: a dry run
+// writes nothing, not even the sectors it would create.
+func dryApply(decided, current map[string]Classification) ApplyResult {
+	res := ApplyResult{Sources: map[string]int{}}
+	for t, c := range decided {
+		res.Sources[c.Source]++
+		if c != current[t] {
+			res.Changed++
+		}
+	}
+	return res
 }

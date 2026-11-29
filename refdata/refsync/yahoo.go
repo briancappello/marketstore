@@ -22,6 +22,8 @@ type YahooCache struct {
 	Pool   *pgxpool.Pool
 	MaxAge time.Duration
 	Now    func() time.Time
+	// ReadOnly uses the cache without storing answers (a dry run).
+	ReadOnly bool
 }
 
 func (c *YahooCache) now() time.Time {
@@ -56,6 +58,9 @@ func (c *YahooCache) fresh(ctx context.Context, symbols []string) (map[string]ve
 }
 
 func (c *YahooCache) store(ctx context.Context, p vendors.YahooProfile) error {
+	if c.ReadOnly {
+		return nil
+	}
 	_, err := c.Pool.Exec(ctx, `
 		INSERT INTO market.yahoo_profile_cache (symbol, fetched_at, status, sector, industry)
 		VALUES ($1, $2, $3, nullif($4, ''), nullif($5, ''))

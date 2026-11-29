@@ -1,0 +1,271 @@
+package refsync
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/alpacahq/marketstore/v4/refdata/refdatatest"
+	"github.com/alpacahq/marketstore/v4/refdata/vendors"
+)
+
+type (
+	fakeMassive struct {
+		tickers []vendors.MassiveTicker
+		err     error
+		details map[string]vendors.MassiveDetails
+	}
+	fakeAlpaca   []vendors.AlpacaAsset
+	fakeFIGI     map[string]string
+	fakeScreener vendors.Screener
+)
+
+func (f fakeMassive) Tickers(context.Context) ([]vendors.MassiveTicker, error) {
+	return f.tickers, f.err
+}
+func (f fakeMassive) Details(_ context.Context, t string) (vendors.MassiveDetails, error) {
+	if d, ok := f.details[t]; ok {
+		return d, nil
+	}
+	return vendors.MassiveDetails{}, vendors.ErrNotFound
+}
+func (f fakeAlpaca) Assets(context.Context) ([]vendors.AlpacaAsset, error) { return f, nil }
+func (f fakeFIGI) Map(_ context.Context, tickers []string) (map[string]string, []string, error) {
+	out := map[string]string{}
+	for _, t := range tickers {
+		if v, ok := f[t]; ok {
+			out[t] = v
+		}
+	}
+	return out, nil, nil
+}
+func (f fakeScreener) Screen(context.Context) (vendors.Screener, error) {
+	return vendors.Screener(f), nil
+}
+
+// runDB is a migrated database holding AAPL (security 1) and GONE (2), on
+// the generic NASDAQ market, with the reference rows a sync expects.
+func runDB(t *testing.T) (admin string, p *pgxpool.Pool) {
+	t.Helper()
+	admin, owner := refdatatest.NewMigrated(t)
+	p, err := pgxpool.New(context.Background(), owner)
+	require.NoError(t, err)
+	t.Cleanup(p.Close)
+	_, err = p.Exec(context.Background(), `
+		INSERT INTO market.currency (id, iso_code, iso_name) VALUES (1, 'USD', 'United States dollar');
+		INSERT INTO market.country (id, iso_code, iso_code3, iso_name, currency_id) VALUES (1, 'US', 'USA', 'United States', 1);
+		INSERT INTO market.exchange (id, abbrev, name) VALUES (1, 'NASDAQ', 'NASDAQ');
+		INSERT INTO market.market (id, abbrev, name, country_id, exchange_id) VALUES
+			(1, 'NASDAQ', 'NASDAQ', 1, 1), (2, 'NASDAQ_GS', 'NASDAQ Global Select Market', 1, 1);
+		INSERT INTO market.broker (id, key, name, priority) VALUES (1, 'alpaca', 'Alpaca', 1);
+		INSERT INTO market.data_vendor (id, key, name, priority) VALUES (1, 'massive', 'Massive', 1);
+		INSERT INTO market.security (id, kind, name, in_universe, market_id, composite_figi) VALUES
+			(1, 'equity', 'Apple', true, 1, 'F1'), (2, 'equity', 'Gone', true, 1, 'F2');
+		INSERT INTO market.security_listing (security_id, ticker) VALUES (1, 'AAPL'), (2, 'GONE');
+		SELECT setval(pg_get_serial_sequence('market.' || t, 'id'), 100)
+		FROM unnest(array['currency', 'country', 'exchange', 'market', 'broker', 'data_vendor', 'security', 'security_listing']) t;`)
+	require.NoError(t, err)
+	return admin, p
+}
+
+func runner(p *pgxpool.Pool, yahoo profiler) *Runner {
+	return &Runner{
+		Pool: p,
+		Massive: fakeMassive{
+			tickers: []vendors.MassiveTicker{
+				{Ticker: "AAPL", Name: "Apple Inc.", Type: "CS", PrimaryExchange: "XNAS", CompositeFIGI: "F1"},
+				{Ticker: "NEWCO", Name: "Newco", Type: "CS", PrimaryExchange: "XNAS", CompositeFIGI: "F3"},
+				{Ticker: "TEXAS", Name: "Texas Co", Type: "CS", CIK: "0000000001"}, // no exchange, no FIGI
+			},
+			details: map[string]vendors.MassiveDetails{
+				"NEWCO": {Ticker: "NEWCO", Name: "Newco Holdings", SICCode: "7372", ListDate: "2026-11-20"},
+				"AAPL":  {Ticker: "AAPL", SICCode: "3571"},
+			},
+		},
+		Alpaca: fakeAlpaca{{Symbol: "AAPL", Exchange: "NASDAQ", Tradable: true},
+			{Symbol: "NEWCO", Exchange: "NASDAQ", Tradable: true}, {Symbol: "TEXAS", Exchange: "TXSE", Tradable: true}},
+		OpenFIGI: fakeFIGI{"TEXAS": "F4"},
+		Screener: fakeScreener{Submarkets: map[string]string{"AAPL": "NASDAQ_GS", "NEWCO": "NASDAQ_GS"},
+			Industries: map[string]string{}},
+		Yahoo:   yahoo,
+		Indexes: []vendors.IndexSource{source("^X", "AAPL", "NEWCO")},
+
+		MinVendorFraction: 0.5, MaxYahooFailures: 0.05, YahooWorkers: 2, YahooRetryPause: time.Millisecond,
+	}
+}
+
+var bothFound = fixedYahoo{
+	"AAPL":  {Symbol: "AAPL", Status: vendors.YahooFound, Sector: "Technology", Industry: "Consumer Electronics"},
+	"NEWCO": {Symbol: "NEWCO", Status: vendors.YahooFound, Sector: "Technology", Industry: "Software"},
+	"TEXAS": {Symbol: "TEXAS", Status: vendors.YahooFound, Sector: "Financial Services", Industry: "Banks"},
+}
+
+func universe(t *testing.T, p *pgxpool.Pool) map[string]string {
+	t.Helper()
+	rows, err := p.Query(context.Background(), `SELECT u.ticker, m.abbrev FROM market.universe u
+		JOIN market.security s ON s.id = u.security_id JOIN market.market m ON m.id = s.market_id`)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var t1, m string
+		require.NoError(t, rows.Scan(&t1, &m))
+		out[t1] = m
+	}
+	return out
+}
+
+func TestARunAppliesEveryPhaseAndRecordsIt(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	r := runner(p, bothFound)
+	refreshed := 0
+	r.UniverseChanged = func(context.Context) { refreshed++ }
+
+	rep, err := r.Run(ctx, false)
+	require.NoError(t, err)
+	assert.Empty(t, rep.Errors)
+	assert.Equal(t, []string{"NEWCO", "TEXAS"}, rep.New)
+	assert.Equal(t, []string{"GONE"}, rep.Closed)
+	assert.Equal(t, 1, refreshed, "the universe change is published after the commit")
+	assert.Equal(t, map[string]string{"AAPL": "NASDAQ_GS", "NEWCO": "NASDAQ_GS", "TEXAS": "TXSE"}, universe(t, p),
+		"AAPL's tier corrected; TEXAS takes Alpaca's exchange, whose market is created")
+
+	var name string
+	var listed time.Time
+	require.NoError(t, p.QueryRow(ctx, `SELECT s.name, s.first_listed FROM market.security s
+		JOIN market.security_listing l ON l.security_id = s.id WHERE l.ticker = 'NEWCO'`).Scan(&name, &listed))
+	assert.Equal(t, "Newco Holdings", name)
+	assert.Equal(t, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), listed)
+
+	var classified, members, tradable int
+	require.NoError(t, p.QueryRow(ctx, `SELECT count(*) FROM market.classification WHERE source = 'yahoo'`).Scan(&classified))
+	require.NoError(t, p.QueryRow(ctx, `SELECT count(*) FROM market.index_membership WHERE valid_to IS NULL`).Scan(&members))
+	require.NoError(t, p.QueryRow(ctx, `SELECT count(*) FROM market.broker_tradability WHERE is_tradable`).Scan(&tradable))
+	assert.Equal(t, []int{3, 2, 3}, []int{classified, members, tradable})
+
+	var runs int
+	var errText *string
+	var sizes, counts map[string]any
+	require.NoError(t, p.QueryRow(ctx, `SELECT count(*) OVER (), error, vendor_sizes, counts FROM market.sync_run`).
+		Scan(&runs, &errText, &sizes, &counts))
+	assert.Equal(t, 1, runs)
+	assert.Nil(t, errText)
+	assert.EqualValues(t, 3, sizes["massive"])
+	assert.EqualValues(t, 2, counts["universe"].(map[string]any)["added"])
+	last, err := LastSuccess(ctx, p)
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now(), last, time.Minute)
+
+	// A second run finds nothing to do.
+	rep, err = r.Run(ctx, false)
+	require.NoError(t, err)
+	assert.Empty(t, rep.New)
+	assert.Empty(t, rep.Closed)
+	assert.Zero(t, rep.Classification.Apply.Changed)
+}
+
+func TestAClassificationFailureKeepsTheUniverseChanges(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	rep, err := runner(p, fixedYahoo{}).Run(ctx, false) // every Yahoo lookup fails
+	require.NoError(t, err)
+	require.Len(t, rep.Errors, 1)
+	assert.Contains(t, rep.Errors[0], "classification: classification skipped")
+	assert.Contains(t, universe(t, p), "NEWCO", "the universe phase committed")
+
+	var errText string
+	require.NoError(t, p.QueryRow(ctx, "SELECT error FROM market.sync_run").Scan(&errText))
+	assert.Contains(t, errText, "classification skipped")
+	last, err := LastSuccess(ctx, p)
+	require.NoError(t, err)
+	assert.False(t, last.IsZero(), "the universe phase succeeded: not stale")
+}
+
+func TestATruncatedListIsRecordedAndChangesNothing(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	r := runner(p, bothFound)
+	r.Massive = fakeMassive{}
+	rep, err := r.Run(ctx, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Massive returned no tickers", rep.Aborted)
+	assert.Equal(t, map[string]string{"AAPL": "NASDAQ", "GONE": "NASDAQ"}, universe(t, p))
+	var errText string
+	require.NoError(t, p.QueryRow(ctx, "SELECT error FROM market.sync_run").Scan(&errText))
+	assert.Contains(t, errText, "universe: Massive returned no tickers")
+	last, err := LastSuccess(ctx, p)
+	require.NoError(t, err)
+	assert.True(t, last.IsZero(), "a failed universe phase leaves the sync stale")
+}
+
+func dump(t *testing.T, dsn string) []byte {
+	t.Helper()
+	// A fixed restrict key: pg_dump picks a random one for each dump.
+	out, err := exec.Command("pg_dump", "--no-owner", "--restrict-key=refsynctest", "-d", dsn).Output()
+	require.NoError(t, err)
+	return out
+}
+
+func TestADryRunWritesNothing(t *testing.T) {
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		t.Skip("pg_dump is not installed")
+	}
+	admin, p := runDB(t)
+	ctx := context.Background()
+	before := dump(t, admin)
+
+	yahoo := fixedYahoo{"GONE": {Symbol: "GONE", Status: vendors.YahooNotFound}}
+	for k, v := range bothFound {
+		yahoo[k] = v
+	}
+	rep, err := runner(p, yahoo).Run(ctx, true)
+	require.NoError(t, err)
+	assert.Empty(t, rep.Errors)
+	assert.Equal(t, []string{"NEWCO", "TEXAS"}, rep.New, "the same universe plan as a real run")
+	assert.Equal(t, []string{"GONE"}, rep.Closed)
+	// Nothing was applied, so the later phases see today's universe: AAPL
+	// and GONE are classified, and NEWCO is not listed yet.
+	assert.Equal(t, 2, rep.Classification.Equities)
+	assert.Equal(t, 1, rep.Classification.Apply.Changed, "AAPL; GONE stays unclassified")
+	assert.Equal(t, IndexReport{Ticker: "^X", Members: 1, Added: 1, Unresolved: []string{"NEWCO"}}, rep.Indexes[0])
+
+	after := dump(t, admin)
+	assert.True(t, bytes.Equal(before, after), "pg_dump differs after a dry run")
+}
+
+func TestOneSyncAtATime(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	conn, err := p.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+	_, err = conn.Exec(ctx, "SELECT pg_advisory_lock($1)", syncLockKey)
+	require.NoError(t, err)
+	_, err = runner(p, bothFound).Run(ctx, false)
+	assert.True(t, errors.Is(err, ErrSyncRunning))
+	_, err = conn.Exec(ctx, "SELECT pg_advisory_unlock($1)", syncLockKey)
+	require.NoError(t, err)
+}
+
+func TestNextRun(t *testing.T) {
+	ny := newYork
+	for name, tc := range map[string]struct{ now, want time.Time }{
+		"later today": {time.Date(2026, 11, 28, 0, 10, 0, 0, ny), time.Date(2026, 11, 28, 1, 30, 0, 0, ny)},
+		"tomorrow":    {time.Date(2026, 11, 28, 1, 30, 0, 0, ny), time.Date(2026, 11, 29, 1, 30, 0, 0, ny)},
+		"from UTC":    {time.Date(2026, 11, 28, 7, 0, 0, 0, time.UTC), time.Date(2026, 11, 29, 1, 30, 0, 0, ny)},
+		"DST ends":    {time.Date(2026, 10, 31, 12, 0, 0, 0, ny), time.Date(2026, 11, 1, 1, 30, 0, 0, ny)},
+		"DST starts":  {time.Date(2027, 3, 13, 12, 0, 0, 0, ny), time.Date(2027, 3, 14, 1, 30, 0, 0, ny)},
+	} {
+		got, err := NextRun(tc.now, "01:30")
+		require.NoError(t, err, name)
+		assert.True(t, got.Equal(tc.want), "%s: got %v, want %v", name, got, tc.want)
+	}
+}

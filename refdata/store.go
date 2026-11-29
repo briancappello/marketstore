@@ -76,6 +76,9 @@ func Open(ctx context.Context, dsn string, replica bool) (*Store, error) {
 // Close closes the connections.
 func (s *Store) Close() { s.pool.Close() }
 
+// Pool is the connection pool, for the reference-data sync.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 // IsReplica reports whether s was opened by a replica, which only reads.
 func (s *Store) IsReplica() bool { return s.replica }
 

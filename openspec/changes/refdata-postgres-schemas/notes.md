@@ -393,3 +393,43 @@ Port of fin's `fin/classification.py` and `classify_equities`:
   - **Guard:** a source whose tickers resolve to fewer than 50% of the index's open members is refused as broken, not read as a mass exit.
 - **Tests:** HTML shapes from the live pages (a leading navigation table, `th` row headers, the exchange prefix, footnotes, class shares, a changed page, throttling), the Nasdaq API, and against Postgres: replacement with history, failure isolation, the 50% guard, same-day reopening, and an idempotent rerun. Mutation checks: removing the reopen or the guard each fails its test.
 - **Live run** on a migrated copy of taichi's data: 30, 20, 15, 101 and 503 members, the same 669 memberships as after `fin sync`, with 0 added, 0 ended and 0 unresolved.
+
+## 6.6 Sync orchestration (2026-11-28)
+
+- **`refsync.Runner.Run(ctx, dry)`:**
+  - It takes a Postgres advisory lock, so the server's schedule and the tool never sync at once; a second run gets `ErrSyncRunning`.
+  - It writes a `sync_run` row, then fetches Massive, Alpaca and the screener together.
+  - **Phases:**
+    1. **Universe and identity:** OpenFIGI for tickers without a Massive FIGI, then `Build` and `ApplyUniverse` in one transaction, then `UniverseChanged` (the server's `store.Refresh`) after the commit.
+    2. **Classification:** its own transaction.
+    3. **Indexes:** one transaction per index.
+
+    A phase's failure is recorded (`sync_run.error`, one line per phase, prefixed `universe:`, `classification:`, `index ^X:`) and never undoes an earlier phase.
+- **`ApplyUniverse`:**
+  - **Listings:** it first ends the listings that close or rename, then opens the renamed listings, then creates new securities. That keeps the partial unique indexes satisfied for rename chains.
+  - **New securities:** market from Massive's MIC, else Alpaca's exchange (TXSE), plus the NASDAQ tier from the screener; their exchange or market is created when missing (fin's maps). An unknown exchange is skipped and counted. Name, description and `first_listed` come from Massive's ticker details.
+  - **Alpaca tradability** is upserted for every open listing; rows not seen in this run are marked untradable.
+  - **Tier correction:** securities on the generic NASDAQ market move to their tier, as `fin sync` did.
+- **Dry run:** it writes nothing: no `sync_run`, the Yahoo cache is read-only, classification compares names, and indexes run in a `READ ONLY` transaction.
+  - A rolled-back transaction would not do: sequences advance even on rollback, and they are in the dump.
+  - **Limit:** classification and indexes are computed on today's universe, because none of the universe plan is applied. The printout says so.
+- **Schedule** (`Runner.Schedule`): one run at startup when the last successful run is older than 24 h, then daily at `sql.sync.time` in America/New_York (DST tested).
+  - **Refinement of D6:** "successful" means the universe phase succeeded (`LastSuccess`). A broken Wikipedia page or a Yahoo outage is recorded, but does not make every restart sync again.
+- **Wiring:**
+  - `di.Container.NewRefdataSync()` returns nil without reference data, with sync disabled, or on a replica. `cmd/start` runs the schedule and logs that `sql.sync.enabled` is ignored on a replica.
+  - `marketstore tool refdata sync --config mkts.yml [--dry-run]` opens as a reader (it never migrates), refuses an older schema, and prints every count and the affected tickers.
+- **Tests:**
+  - A full run on fake vendors covers all phases, the tier correction, a TXSE listing whose market is created, details, tradability, the `sync_run` row, the refresh call, and an idempotent second run.
+  - A classification failure keeps the universe changes, and the run is not stale.
+  - A truncated list is recorded, changes nothing, and leaves the run stale.
+  - A dry run leaves `pg_dump` byte-identical: `--restrict-key` is fixed, because pg_dump 18 writes a random `\restrict` key. Making the Yahoo cache writable in a dry run fails this test.
+  - The lock, `NextRun`, and the master/replica/disabled matrix: removing the replica check fails that test.
+- **Bug found by the live run:** `IndexSources(nil, …)` dereferenced a nil HTTP client. It now defaults to `http.DefaultClient`, with a test.
+- **Live run** on a migrated copy of taichi's data, with the real vendors and the Yahoo cache seeded from fin's checkpoint of today (6,393 answers, the inputs fin's last classification used):
+  - **Dry run** (5.5 min): `pg_dump` identical. Universe: 0 added, delisted or deactivated; 12,037 identities to record; 295 matched without a usable FIGI. Classification: **0 changes over 6,154 equities**, so the Go port reproduces fin's classification. Indexes: 0 changes.
+  - **Real run 1** (6 min 39 s; OpenFIGI without a key is about 5 min of it):
+    - FIGIs recorded: 11,721 of the 12,016 universe securities now have one (97.5%, as D5 measured), and 10,116 have a CIK.
+    - Classification: 18 rows changed, all newly found SIC codes; no classification changed.
+    - 350 stale Alpaca rows were marked untradable.
+    - The universe is unchanged.
+  - **Real run 2:** everything at 0.

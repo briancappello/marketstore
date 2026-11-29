@@ -67,11 +67,11 @@ func date(t time.Time) time.Time {
 func TestAComponentIsReplaced(t *testing.T) {
 	p := indexDB(t)
 	ctx := context.Background()
-	rep := SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB", "NOPE")}, day1)
+	rep := SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB", "NOPE")}, day1, false)
 	require.NoError(t, rep[0].Err)
 	assert.Equal(t, IndexReport{Ticker: "^X", Members: 2, Added: 2, Unresolved: []string{"NOPE"}}, rep[0])
 
-	rep = SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "CCC")}, day2)
+	rep = SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "CCC")}, day2, false)
 	require.NoError(t, rep[0].Err)
 	assert.Equal(t, 1, rep[0].Added)
 	assert.Equal(t, 1, rep[0].Ended)
@@ -82,20 +82,20 @@ func TestAComponentIsReplaced(t *testing.T) {
 		{3, d2, nil},
 	}, memberships(t, p, "^X"))
 
-	rep = SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "CCC")}, day2)
+	rep = SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "CCC")}, day2, false)
 	assert.Equal(t, IndexReport{Ticker: "^X", Members: 2}, rep[0], "a rerun changes nothing")
 }
 
 func TestAFailingSourceAffectsOnlyItsIndex(t *testing.T) {
 	p := indexDB(t)
 	ctx := context.Background()
-	SyncIndexes(ctx, p, []vendors.IndexSource{source("^DJT", "AAA", "BBB"), source("^SP500", "CCC")}, day1)
+	SyncIndexes(ctx, p, []vendors.IndexSource{source("^DJT", "AAA", "BBB"), source("^SP500", "CCC")}, day1, false)
 
 	broken := vendors.IndexSource{Ticker: "^DJT", Name: "Dow Jones Transportation Average", URL: vendors.DJTURL,
 		Fetch: func(context.Context) ([]string, error) {
 			return nil, errors.New(vendors.DJTURL + ": no table with a ticker or symbol column")
 		}}
-	rep := SyncIndexes(ctx, p, []vendors.IndexSource{broken, source("^SP500", "CCC", "DDD")}, day2)
+	rep := SyncIndexes(ctx, p, []vendors.IndexSource{broken, source("^SP500", "CCC", "DDD")}, day2, false)
 	require.Error(t, rep[0].Err)
 	assert.Contains(t, rep[0].Err.Error(), vendors.DJTURL)
 	assert.Len(t, memberships(t, p, "^DJT"), 2, "unchanged")
@@ -107,8 +107,8 @@ func TestAFailingSourceAffectsOnlyItsIndex(t *testing.T) {
 func TestASourceListingFarFewerMembersIsRefused(t *testing.T) {
 	p := indexDB(t)
 	ctx := context.Background()
-	SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB", "CCC", "DDD")}, day1)
-	rep := SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA")}, day2)
+	SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB", "CCC", "DDD")}, day1, false)
+	rep := SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA")}, day2, false)
 	require.Error(t, rep[0].Err)
 	assert.Contains(t, rep[0].Err.Error(), "fewer than 50%")
 	for _, m := range memberships(t, p, "^X") {
@@ -119,9 +119,23 @@ func TestASourceListingFarFewerMembersIsRefused(t *testing.T) {
 func TestAMemberBackTheSameDayReopens(t *testing.T) {
 	p := indexDB(t)
 	ctx := context.Background()
-	SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB")}, day1)
-	SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "CCC")}, day2)
-	rep := SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB", "CCC")}, day2)
+	SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB")}, day1, false)
+	SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "CCC")}, day2, false)
+	rep := SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB", "CCC")}, day2, false)
 	require.NoError(t, rep[0].Err, "BBB's membership ended today; valid_from is in the key")
 	assert.Equal(t, []membership{{1, date(day1), nil}, {2, date(day1), nil}, {3, date(day2), nil}}, memberships(t, p, "^X"))
+}
+
+func TestADryRunReportsIndexChangesAndWritesNothing(t *testing.T) {
+	p := indexDB(t)
+	ctx := context.Background()
+	SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "BBB")}, day1, false)
+	rep := SyncIndexes(ctx, p, []vendors.IndexSource{source("^X", "AAA", "CCC"), source("^NEW", "DDD")}, day2, true)
+	require.NoError(t, rep[0].Err)
+	require.NoError(t, rep[1].Err)
+	assert.Equal(t, IndexReport{Ticker: "^X", Members: 2, Added: 1, Ended: 1}, rep[0])
+	assert.Equal(t, IndexReport{Ticker: "^NEW", Members: 1, Added: 1}, rep[1])
+	assert.Len(t, memberships(t, p, "^X"), 2)
+	assert.Nil(t, memberships(t, p, "^X")[1].To, "BBB not ended")
+	assert.Empty(t, memberships(t, p, "^NEW"))
 }

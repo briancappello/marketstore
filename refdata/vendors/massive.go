@@ -33,9 +33,11 @@ type MassiveTicker struct {
 
 // MassiveDetails is the part of a ticker's details the sync uses.
 type MassiveDetails struct {
-	Ticker   string `json:"ticker"`
-	SICCode  string `json:"sic_code"`
-	ListDate string `json:"list_date"` // YYYY-MM-DD, when known
+	Ticker      string `json:"ticker"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	SICCode     string `json:"sic_code"`
+	ListDate    string `json:"list_date"` // YYYY-MM-DD, when known
 }
 
 // Massive is the Massive REST API.

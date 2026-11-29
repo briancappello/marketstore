@@ -59,3 +59,31 @@ func TestAReplicaOpensAsAReader(t *testing.T) {
 	t.Cleanup(func() { refdata.SetDefault(nil); s.Close() })
 	assert.True(t, s.IsReplica())
 }
+
+func TestOnlyAMasterWithSyncEnabledSyncs(t *testing.T) {
+	dsn := refdatatest.NewMigratedDatabase(t)
+	sync := utils.SQLSyncSetting{Enabled: true, Time: "01:30", MinVendorFraction: 0.9,
+		MassiveAPIKey: "m", AlpacaAPIKey: "a", AlpacaAPISecret: "s"}
+	for name, tc := range map[string]struct {
+		replica, enabled bool
+		want             bool
+	}{
+		"master":          {false, true, true},
+		"master disabled": {false, false, false},
+		"replica":         {true, true, false},
+	} {
+		cfg := utils.NewDefaultConfig(t.TempDir())
+		s := sync
+		s.Enabled = tc.enabled
+		cfg.SQL = &utils.SQLSetting{DSN: dsn, Sync: s}
+		if tc.replica {
+			cfg.Replication.MasterHost = "master:5996"
+		}
+		c := di.NewContainer(cfg)
+		store, err := c.OpenRefdata(context.Background())
+		require.NoError(t, err, name)
+		assert.Equal(t, tc.want, c.NewRefdataSync() != nil, name)
+		refdata.SetDefault(nil)
+		store.Close()
+	}
+}

@@ -143,6 +143,11 @@ func executeStart(cmd *cobra.Command, _ []string) error {
 			// this interval even when they are not made by the sync.
 			go refdataStore.RefreshEvery(globalCtx, universeRefreshInterval)
 		}
+		if sync := c.NewRefdataSync(); sync != nil {
+			go sync.Schedule(globalCtx, config.SQL.Sync.Time)
+		} else if config.SQL.Sync.Enabled {
+			log.Info("[refdata] sql.sync.enabled is ignored on a replica: only the master syncs")
+		}
 	}
 	// Serve the replication log when this instance is a replication master.
 	c.StartReplicationServer()

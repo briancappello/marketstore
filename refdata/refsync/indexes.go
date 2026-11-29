@@ -2,6 +2,7 @@ package refsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -30,15 +31,23 @@ const minIndexShare = 0.5
 // SyncIndexes updates every index's memberships from its source (spec
 // refdata/index-membership). Each index is fetched and written on its own: a
 // failing source leaves its index unchanged and the others still sync.
-func SyncIndexes(ctx context.Context, pool *pgxpool.Pool, sources []vendors.IndexSource, today time.Time) []IndexReport {
+//
+// A dry run reports the same changes in a read-only transaction.
+func SyncIndexes(ctx context.Context, pool *pgxpool.Pool, sources []vendors.IndexSource, today time.Time,
+	dry bool,
+) []IndexReport {
 	day := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
 	out := make([]IndexReport, 0, len(sources))
 	for _, src := range sources {
 		rep := IndexReport{Ticker: src.Ticker}
 		tickers, err := src.Fetch(ctx)
 		if err == nil {
-			err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				return syncIndex(ctx, tx, src, tickers, day, &rep)
+			opts := pgx.TxOptions{}
+			if dry {
+				opts.AccessMode = pgx.ReadOnly
+			}
+			err = pgx.BeginTxFunc(ctx, pool, opts, func(tx pgx.Tx) error {
+				return syncIndex(ctx, tx, src, tickers, day, dry, &rep)
 			})
 		}
 		if err != nil {
@@ -52,12 +61,22 @@ func SyncIndexes(ctx context.Context, pool *pgxpool.Pool, sources []vendors.Inde
 	return out
 }
 
-func syncIndex(ctx context.Context, tx pgx.Tx, src vendors.IndexSource, tickers []string, day time.Time, rep *IndexReport) error {
-	var indexID int64
-	err := tx.QueryRow(ctx, `
-		INSERT INTO market.index (ticker, name) VALUES ($1, $2)
-		ON CONFLICT (ticker) DO UPDATE SET name = EXCLUDED.name
-		RETURNING id`, src.Ticker, src.Name).Scan(&indexID)
+func syncIndex(ctx context.Context, tx pgx.Tx, src vendors.IndexSource, tickers []string, day time.Time,
+	dry bool, rep *IndexReport,
+) error {
+	var indexID int64 // 0 in a dry run for an index not created yet
+	var err error
+	if dry {
+		err = tx.QueryRow(ctx, "SELECT id FROM market.index WHERE ticker = $1", src.Ticker).Scan(&indexID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+	} else {
+		err = tx.QueryRow(ctx, `
+			INSERT INTO market.index (ticker, name) VALUES ($1, $2)
+			ON CONFLICT (ticker) DO UPDATE SET name = EXCLUDED.name
+			RETURNING id`, src.Ticker, src.Name).Scan(&indexID)
+	}
 	if err != nil {
 		return fmt.Errorf("index row: %w", err)
 	}
@@ -109,13 +128,26 @@ func syncIndex(ctx context.Context, tx pgx.Tx, src vendors.IndexSource, tickers 
 			len(want), minIndexShare*100, len(current))
 	}
 
+	rep.Members = len(want)
+	for id := range current {
+		if !want[id] {
+			rep.Ended++
+		}
+	}
+	for id := range want {
+		if !current[id] {
+			rep.Added++
+		}
+	}
+	if dry {
+		return nil
+	}
 	for id := range current {
 		if !want[id] {
 			if _, err := tx.Exec(ctx, `UPDATE market.index_membership SET valid_to = $3
 				WHERE index_id = $1 AND security_id = $2 AND valid_to IS NULL`, indexID, id, day); err != nil {
 				return fmt.Errorf("end membership of security %d: %w", id, err)
 			}
-			rep.Ended++
 		}
 	}
 	for id := range want {
@@ -134,8 +166,6 @@ func syncIndex(ctx context.Context, tx pgx.Tx, src vendors.IndexSource, tickers 
 				return fmt.Errorf("start membership of security %d: %w", id, err)
 			}
 		}
-		rep.Added++
 	}
-	rep.Members = len(want)
 	return nil
 }

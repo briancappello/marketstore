@@ -264,6 +264,7 @@ func Build(in Input) Plan {
 	sortIDs(p.Reactivate)
 	sort.Slice(p.Rename, func(i, j int) bool { return p.Rename[i].To < p.Rename[j].To })
 	sort.Slice(p.Identity, func(i, j int) bool { return p.Identity[i].ID < p.Identity[j].ID })
+	counts["identity_recorded"] = len(p.Identity)
 	counts["added"] = len(p.New)
 	counts["deactivated"] = len(p.Deactivate)
 	counts["reactivated"] = len(p.Reactivate)

@@ -67,3 +67,18 @@ func TestNasdaqIndexTickers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"AAPL", "GOOGL", "GOOG"}, got)
 }
+
+func TestIndexSourcesWithoutAClient(t *testing.T) {
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":{"data":{"rows":[{"symbol":"AAPL"}]}}}`)
+	})
+	var ndx IndexSource
+	for _, s := range IndexSources(nil, srv.URL) {
+		if s.Ticker == "^NDX" {
+			ndx = s
+		}
+	}
+	got, err := ndx.Fetch(context.Background())
+	require.NoError(t, err, "a nil client means http.DefaultClient")
+	assert.Equal(t, []string{"AAPL"}, got)
+}
