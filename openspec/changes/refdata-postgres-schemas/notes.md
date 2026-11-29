@@ -480,3 +480,23 @@ Port of fin's `fin/classification.py` and `classify_equities`:
   - Mappings: 6,126 sector and 5,957 industry, the master's counts.
   - No migration ran (goose rows unchanged), and no `sync_run` row was written.
   - An `UPDATE` as `market_reader` gets `permission denied`.
+
+## 6.9 fin's vendor code (2026-11-29)
+
+fin `8b8ceb1` on `feat/refdata-schemas`, and fa-techan `uv.lock` follows.
+
+- **Removed**, because only `fin sync` used them:
+  - `fin.exchanges` (the Nasdaq, AMEX and NYSE screeners);
+  - `fin.indexes.dowjones` and `fin.indexes.sp` (the Wikipedia scrapers);
+  - `fin.vendors.yahoo_info` and its 3 tests;
+  - the HTML helpers of `fin.utils` (`get_soup`, `table_to_df`, `get_wiki_table_df`, …);
+  - the `lxml` dependency, plus `beautifulsoup4` as a direct one (it stays transitively, through `yfinance`).
+- **Kept:**
+  - `fin.indexes.nasdaq`: `fin watchlists` and `stream_watchlists` use the NASDAQ-100 list.
+  - `fin.vendors.yahoo`: bars.
+  - `fin.vendors.massive.api`: the general Massive client. Its reference-ticker calls are ordinary API wrappers next to the bar calls.
+- **The README** describes fin as models, migrations and vendor clients, and its "Symbol management" section points to marketstore.
+- **Checked:**
+  - `fin --help` lists only `watchlists`.
+  - fin: 251 passed, 3 skipped (the contract test, without its variables), plus the known `test_top_10_at_checkpoints` failure. That is the baseline's 253, plus 1 test added in 4.5, minus the 3 removed.
+  - fa-techan: 363 passed.

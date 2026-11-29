@@ -69,7 +69,7 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
 - [x] 6.6 Sync orchestration (D6): the phases and their transactions, `sync_run` rows, the daily schedule with the stale-at-startup run, master only, and `tool refdata sync --dry-run`. Verify with tests: a classification failure keeps the universe changes; a reader never syncs; a dry run leaves the database byte-identical (`pg_dump` before and after).
 - [x] 6.7 Parity with `fin sync`: restore the pre-cut-over dump (task 5.2) twice; run `fin sync` on one copy in the old layout, and bootstrap, migrate and run the Go sync on the other; then compare the universes, the classifications (sector, industry, source) and the index memberships. Verify that the only differences are the intended ones (identity rules, no percentage cap), each listed in `notes.md`.
 - [ ] 6.8 On taichi (approved by the user): show the user `tool refdata sync --dry-run`, run the first real sync, then enable the 01:30 schedule. Verify the next day: the `sync_run` row, new tickers streaming before 04:00 without a restart, and their backfill.
-- [ ] 6.9 **[fin]** Retire `fin sync`'s vendor code (`fin sync` itself went in 4.1, `notes.md`); the README points to marketstore. Verify that `fin --help` no longer lists `sync` and the suite stays at its baseline.
+- [x] 6.9 **[fin]** Retire `fin sync`'s vendor code (`fin sync` itself went in 4.1, `notes.md`); the README points to marketstore. Verify that `fin --help` no longer lists `sync` and the suite stays at its baseline.
 
 ## 7. Replicas and documentation
 
