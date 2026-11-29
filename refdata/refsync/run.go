@@ -264,27 +264,40 @@ func (r *Runner) universe(ctx context.Context, dry bool, massive []vendors.Massi
 	rep.VendorSizes["openfigi_found"] = len(figis)
 	rep.VendorSizes["openfigi_failed"] = len(failed)
 
+	// Plan outside any transaction: the plan needs Massive's details of the
+	// new securities, and a transaction must not stay open across hundreds of
+	// HTTP requests.
+	known, err := LoadKnown(ctx, r.Pool)
+	if err != nil {
+		return err
+	}
+	plan := Build(Input{Known: known, Massive: massive, OpenFIGI: figis, Alpaca: alpaca,
+		MinVendorFraction: r.MinVendorFraction, Today: syncDate(r.now())})
+	for k, v := range plan.Counts {
+		rep.UniverseCounts[k] = v
+	}
+	if plan.Aborted != "" {
+		rep.Aborted = plan.Aborted
+		return errors.New(plan.Aborted)
+	}
+	describe(plan, known, screener.Submarkets, rep)
+	if dry {
+		rep.UniverseCounts["added"] -= len(rep.SkippedExchange)
+		rep.UniverseCounts["skipped_exchange"] = len(rep.SkippedExchange)
+		return nil
+	}
+	details := r.details(ctx, plan.New)
+
 	err = pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
-		known, err := LoadKnown(ctx, tx)
+		// The sync lock keeps other syncs out, but not a change made by
+		// hand. The plan holds only for the securities it was made from.
+		now, err := LoadKnown(ctx, tx)
 		if err != nil {
 			return err
 		}
-		plan := Build(Input{Known: known, Massive: massive, OpenFIGI: figis, Alpaca: alpaca,
-			MinVendorFraction: r.MinVendorFraction, Today: syncDate(r.now())})
-		for k, v := range plan.Counts {
-			rep.UniverseCounts[k] = v
+		if !sameKnown(known, now) {
+			return errSecuritiesChanged
 		}
-		if plan.Aborted != "" {
-			rep.Aborted = plan.Aborted
-			return errors.New(plan.Aborted)
-		}
-		describe(plan, known, screener.Submarkets, rep)
-		if dry {
-			rep.UniverseCounts["added"] -= len(rep.SkippedExchange)
-			rep.UniverseCounts["skipped_exchange"] = len(rep.SkippedExchange)
-			return errDryRun // roll back: nothing was written, but say so
-		}
-		details := r.details(ctx, plan.New)
 		counts, _, err := ApplyUniverse(ctx, tx, UniverseInput{Plan: plan, Known: known, Details: details,
 			Submarkets: screener.Submarkets, Alpaca: alpaca, Now: r.now()})
 		for k, v := range counts {
@@ -292,16 +305,32 @@ func (r *Runner) universe(ctx context.Context, dry bool, massive []vendors.Massi
 		}
 		return err
 	})
-	if errors.Is(err, errDryRun) {
-		return nil
-	}
 	if err == nil && r.UniverseChanged != nil {
 		r.UniverseChanged(ctx)
 	}
 	return err
 }
 
-var errDryRun = errors.New("dry run")
+// errSecuritiesChanged: the securities changed between planning and writing.
+// Nothing was written; the next run plans again.
+var errSecuritiesChanged = errors.New("the securities changed while the sync was planning; nothing was written")
+
+func sameKnown(a, b []Known) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if !x.LastEnded.Equal(y.LastEnded) {
+			return false
+		}
+		x.LastEnded, y.LastEnded = time.Time{}, time.Time{}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
 
 // details fetches the new securities' Massive details (name, description,
 // first listing date), 20 at a time. A missing one leaves the defaults.

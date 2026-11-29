@@ -443,3 +443,39 @@ func TestLastSuccessReadsTheRunsOwnVerdict(t *testing.T) {
 	add(5, `{"universe_ok": true}`, str("index ^DJT: no table"))
 	assert.Equal(t, at(5), last())
 }
+
+// meddlingMassive changes a security when the sync asks for a new security's
+// details, which is after the plan is made and before it is written.
+type meddlingMassive struct {
+	fakeMassive
+	pool *pgxpool.Pool
+}
+
+func (m meddlingMassive) Details(ctx context.Context, t string) (vendors.MassiveDetails, error) {
+	_, _ = m.pool.Exec(ctx, "UPDATE market.security SET in_universe = false WHERE id = 1")
+	return m.fakeMassive.Details(ctx, t)
+}
+
+// The plan is made before the transaction opens. If the securities change in
+// between (a fix by hand), nothing of the stale plan is written.
+func TestAPlanIsNotWrittenOverChangedSecurities(t *testing.T) {
+	_, p := runDB(t)
+	ctx := context.Background()
+	r := runner(p, bothFound)
+	r.Massive = meddlingMassive{fakeMassive: r.Massive.(fakeMassive), pool: p}
+
+	rep, err := r.Run(ctx, false)
+	require.NoError(t, err)
+	require.NotEmpty(t, rep.Errors)
+	assert.Contains(t, rep.Errors[0], "universe: the securities changed while the sync was planning")
+	assert.False(t, rep.UniverseOK)
+	var listings int
+	require.NoError(t, p.QueryRow(ctx, "SELECT count(*) FROM market.security_listing").Scan(&listings))
+	assert.Equal(t, 2, listings, "no new listing, no delisting: nothing was written")
+
+	// The next run plans from the changed securities and succeeds.
+	r.Massive = r.Massive.(meddlingMassive).fakeMassive
+	rep, err = r.Run(ctx, false)
+	require.NoError(t, err)
+	assert.True(t, rep.UniverseOK)
+}
