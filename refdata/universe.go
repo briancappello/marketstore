@@ -30,15 +30,22 @@ type UniverseDelta struct {
 // Empty reports whether d changes nothing.
 func (d UniverseDelta) Empty() bool { return len(d.Added) == 0 && len(d.Removed) == 0 }
 
-// universeState is the last universe read, and who to tell when it changes.
+// universeState is the universe as the subscribers know it, and who to tell
+// when it changes.
 type universeState struct {
 	mu          sync.Mutex
-	known       map[string]Security // by ticker; nil until the first read
-	subscribers map[int]chan UniverseDelta
+	known       map[string]Security // by ticker; nil until the first Refresh or subscription
+	subscribers map[int]*subscriber
 	nextID      int
 }
 
-// Universe reads the current universe, sorted by ticker.
+type subscriber struct {
+	ch   chan UniverseDelta
+	done chan struct{} // closed when the subscription ends
+}
+
+// Universe reads the current universe, sorted by ticker. It is only a read:
+// to follow changes, take the universe from SubscribeUniverse instead.
 func (s *Store) Universe(ctx context.Context) ([]Security, error) {
 	rows, err := s.pool.Query(ctx,
 		"SELECT security_id, ticker, first_listed, kind FROM "+Schema+".universe ORDER BY ticker")
@@ -62,36 +69,49 @@ func (s *Store) Universe(ctx context.Context) ([]Security, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the universe: %w", err)
 	}
-	s.universe.mu.Lock()
-	if s.universe.known == nil {
-		s.universe.known = byTicker(out)
-	}
-	s.universe.mu.Unlock()
 	return out, nil
 }
 
-// SubscribeUniverse returns a channel that receives every change of the
-// universe that Refresh finds, and a function that ends the subscription.
-// Deltas are never dropped: a subscriber must keep reading, or Refresh blocks.
-func (s *Store) SubscribeUniverse() (<-chan UniverseDelta, func()) {
+// SubscribeUniverse reads the universe and returns it together with a channel
+// of every change after it, and a function that ends the subscription.
+//
+// The two belong together: the changes are relative to the universe returned
+// here, so nothing that happens between a separate read and a later
+// subscription can be missed. A subscriber that read the universe earlier
+// brings itself up to date with DiffUniverse(earlier, returned).
+//
+// Deltas are never dropped: a subscriber must keep reading until it ends the
+// subscription, or Refresh blocks. The channel is not closed.
+func (s *Store) SubscribeUniverse(ctx context.Context) ([]Security, <-chan UniverseDelta, func(), error) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	// Publish any pending change first, so that the earlier subscribers and
+	// this one all stand at the universe read here.
+	current, _, err := s.refreshLocked(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	sub := &subscriber{ch: make(chan UniverseDelta, 8), done: make(chan struct{})}
 	s.universe.mu.Lock()
-	defer s.universe.mu.Unlock()
 	if s.universe.subscribers == nil {
-		s.universe.subscribers = map[int]chan UniverseDelta{}
+		s.universe.subscribers = map[int]*subscriber{}
 	}
 	id := s.universe.nextID
 	s.universe.nextID++
-	ch := make(chan UniverseDelta, 8)
-	s.universe.subscribers[id] = ch
+	s.universe.subscribers[id] = sub
+	s.universe.mu.Unlock()
+
 	var once sync.Once
-	return ch, func() {
+	return current, sub.ch, func() {
 		once.Do(func() {
 			s.universe.mu.Lock()
 			delete(s.universe.subscribers, id)
 			s.universe.mu.Unlock()
-			close(ch)
+			// Not close(sub.ch): a Refresh may be sending on it right now.
+			close(sub.done)
 		})
-	}
+	}, nil
 }
 
 // Refresh reads the universe again and, when it changed since the last read,
@@ -101,39 +121,48 @@ func (s *Store) SubscribeUniverse() (<-chan UniverseDelta, func()) {
 func (s *Store) Refresh(ctx context.Context) (UniverseDelta, error) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
+	_, delta, err := s.refreshLocked(ctx)
+	return delta, err
+}
+
+// refreshLocked is Refresh for a caller holding refreshMu. It also returns
+// the universe it read.
+func (s *Store) refreshLocked(ctx context.Context) ([]Security, UniverseDelta, error) {
+	current, err := s.Universe(ctx)
+	if err != nil {
+		return nil, UniverseDelta{}, err
+	}
+	now := byTicker(current)
 
 	s.universe.mu.Lock()
 	before := s.universe.known
+	s.universe.known = now
+	subs := make([]*subscriber, 0, len(s.universe.subscribers))
+	for _, sub := range s.universe.subscribers {
+		subs = append(subs, sub)
+	}
 	s.universe.mu.Unlock()
 
-	current, err := s.Universe(ctx)
-	if err != nil {
-		return UniverseDelta{}, err
-	}
-	now := byTicker(current)
 	if before == nil {
-		return UniverseDelta{}, nil
+		return current, UniverseDelta{}, nil
 	}
 	delta := diffUniverse(before, now)
-
-	s.universe.mu.Lock()
-	s.universe.known = now
-	subs := make([]chan UniverseDelta, 0, len(s.universe.subscribers))
-	for _, ch := range s.universe.subscribers {
-		subs = append(subs, ch)
-	}
-	s.universe.mu.Unlock()
-
 	if !delta.Empty() {
-		for _, ch := range subs {
+		for _, sub := range subs {
 			select {
-			case ch <- delta:
+			case sub.ch <- delta:
+			case <-sub.done: // it unsubscribed meanwhile
 			case <-ctx.Done():
-				return delta, ctx.Err()
+				return current, delta, ctx.Err()
 			}
 		}
 	}
-	return delta, nil
+	return current, delta, nil
+}
+
+// DiffUniverse is the change from one read of the universe to a later one.
+func DiffUniverse(before, now []Security) UniverseDelta {
+	return diffUniverse(byTicker(before), byTicker(now))
 }
 
 func byTicker(secs []Security) map[string]Security {

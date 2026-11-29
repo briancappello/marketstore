@@ -3,6 +3,7 @@ package refdata_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -59,11 +60,13 @@ func TestRefreshDeliversUniverseChangesToSubscribers(t *testing.T) {
 	require.NoError(t, listing(db, 1, "FB", nil))
 	require.NoError(t, listing(db, 2, "OLD", nil))
 
-	changes, unsubscribe := s.SubscribeUniverse()
+	start, changes, unsubscribe, err := s.SubscribeUniverse(ctx)
+	require.NoError(t, err)
 	defer unsubscribe()
+	assert.Equal(t, []string{"FB", "OLD"}, tickers(start), "the universe the changes are relative to")
 	first, err := s.Refresh(ctx)
 	require.NoError(t, err)
-	assert.True(t, first.Empty(), "the first read only records the universe")
+	assert.True(t, first.Empty(), "nothing changed since the subscription")
 
 	// A new listing, a rename and a delisting.
 	security(t, db, 3, "etf", true)
@@ -96,13 +99,83 @@ func TestRefreshDeliversUniverseChangesToSubscribers(t *testing.T) {
 	}
 }
 
-func TestUnsubscribeClosesTheChannel(t *testing.T) {
-	s, _ := openStore(t)
-	changes, unsubscribe := s.SubscribeUniverse()
+// The massive plugin reads the universe when it is built and subscribes when
+// it runs. A change that a Refresh publishes in between has no subscriber
+// yet; the subscription's own universe carries it.
+func TestAChangeBetweenAReadAndTheSubscriptionIsNotLost(t *testing.T) {
+	s, db := openStore(t)
+	ctx := context.Background()
+	security(t, db, 1, "equity", true)
+	require.NoError(t, listing(db, 1, "AAPL", nil))
+	built, err := s.Universe(ctx)
+	require.NoError(t, err)
+
+	security(t, db, 2, "equity", true)
+	require.NoError(t, listing(db, 2, "NEW", nil))
+	_, err = s.Refresh(ctx) // the sync publishes; nobody has subscribed
+	require.NoError(t, err)
+
+	start, changes, unsubscribe, err := s.SubscribeUniverse(ctx)
+	require.NoError(t, err)
+	defer unsubscribe()
+	catchUp := refdata.DiffUniverse(built, start)
+	assert.Equal(t, []string{"NEW"}, tickers(catchUp.Added), "the subscriber catches up from what it read")
+	assert.Empty(t, catchUp.Removed)
+
+	// And a change before any Refresh at all: an earlier subscriber is told,
+	// and the new one starts with it.
+	security(t, db, 3, "equity", true)
+	require.NoError(t, listing(db, 3, "LATER", nil))
+	start2, _, unsubscribe2, err := s.SubscribeUniverse(ctx)
+	require.NoError(t, err)
+	defer unsubscribe2()
+	assert.Equal(t, []string{"AAPL", "LATER", "NEW"}, tickers(start2))
+	select {
+	case d := <-changes:
+		assert.Equal(t, []string{"LATER"}, tickers(d.Added))
+	default:
+		t.Fatal("the earlier subscriber was not told of the change the new subscription read")
+	}
+}
+
+// A subscriber that stops reading and unsubscribes must neither block a
+// Refresh that is sending to it, nor make it panic.
+func TestUnsubscribeReleasesABlockedRefresh(t *testing.T) {
+	s, db := openStore(t)
+	ctx := context.Background()
+	_, changes, unsubscribe, err := s.SubscribeUniverse(ctx)
+	require.NoError(t, err)
+
+	blocked := make(chan error, 1)
+	go func() {
+		// The channel buffers 8 deltas; this subscriber reads none.
+		for id := 1; id <= cap(changes)+1; id++ {
+			security(t, db, id, "equity", true)
+			if err := listing(db, id, fmt.Sprintf("T%d", id), nil); err != nil {
+				blocked <- err
+				return
+			}
+			if _, err := s.Refresh(ctx); err != nil {
+				blocked <- err
+				return
+			}
+		}
+		blocked <- nil
+	}()
+	select {
+	case err := <-blocked:
+		t.Fatalf("Refresh did not wait for the subscriber: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
 	unsubscribe()
 	unsubscribe() // idempotent
-	_, open := <-changes
-	assert.False(t, open)
+	select {
+	case err := <-blocked:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Refresh is still blocked on a subscriber that left")
+	}
 }
 
 func TestClassifications(t *testing.T) {
@@ -170,9 +243,8 @@ func TestRefreshEveryDeliversChanges(t *testing.T) {
 	s, db := openStore(t)
 	security(t, db, 1, "equity", true)
 	require.NoError(t, listing(db, 1, "AAPL", nil))
-	_, err := s.Universe(context.Background()) // the first read records the universe
+	_, changes, unsubscribe, err := s.SubscribeUniverse(context.Background())
 	require.NoError(t, err)
-	changes, unsubscribe := s.SubscribeUniverse()
 	defer unsubscribe()
 
 	ctx, cancel := context.WithCancel(context.Background())

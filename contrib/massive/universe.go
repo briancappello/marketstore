@@ -2,6 +2,7 @@ package main
 
 import (
 	"sort"
+	"time"
 
 	"github.com/alpacahq/marketstore/v4/contrib/massive/massiveconfig"
 	"github.com/alpacahq/marketstore/v4/refdata"
@@ -40,26 +41,44 @@ func (mf *MassiveFetcher) streamTickersLocked() []string {
 	return mf.config.Symbols
 }
 
+// subscribeRetry is the wait before another try to subscribe to the universe.
+var subscribeRetry = 30 * time.Second
+
 // followUniverse applies every change of the reference data's universe until
 // shutdown. Without reference data the symbols are static and it does nothing.
+//
+// The symbols were read when the plugin was built (NewBgWorker). The
+// subscription returns the universe it starts from, and the difference
+// between the two is applied first: a change in between is not lost.
 func (mf *MassiveFetcher) followUniverse() {
 	store := refdata.Default()
 	if store == nil || mf.coverage == nil {
 		return
 	}
-	changes, unsubscribe := store.SubscribeUniverse()
 	mf.wg.Add(1)
 	go func() {
 		defer mf.wg.Done()
-		defer unsubscribe()
+		var changes <-chan refdata.UniverseDelta
+		for {
+			current, ch, unsubscribe, err := store.SubscribeUniverse(mf.ctx)
+			if err == nil {
+				defer unsubscribe()
+				changes = ch
+				mf.applyUniverseDelta(refdata.DiffUniverse(mf.builtWith, current))
+				break
+			}
+			log.Warn("[massive] follow the universe: %v (trying again in %v)", err, subscribeRetry)
+			select {
+			case <-mf.ctx.Done():
+				return
+			case <-time.After(subscribeRetry):
+			}
+		}
 		for {
 			select {
 			case <-mf.ctx.Done():
 				return
-			case delta, ok := <-changes:
-				if !ok {
-					return
-				}
+			case delta := <-changes:
 				mf.applyUniverseDelta(delta)
 			}
 		}

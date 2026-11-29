@@ -176,20 +176,34 @@ func TestTheFetcherFollowsTheReferenceDataUniverse(t *testing.T) {
 	require.NoError(t, err)
 	mf := w.(*MassiveFetcher)
 	t.Cleanup(mf.cancel)
-	mf.followUniverse()
+	db := refdatatest.Open(t, dsn)
 
-	_, err = refdatatest.Open(t, dsn).Exec(`
+	// A change published after the plugin was built and before it follows the
+	// universe (the sync's first run can end in that window): not lost.
+	_, err = db.Exec(`
 		INSERT INTO market.security (id, kind, name, in_universe, market_id) VALUES (14, 'equity', 'New', true, 1);
 		INSERT INTO market.security_listing (security_id, ticker) VALUES (14, 'NEWCO');
 		UPDATE market.security_listing SET valid_to = current_date WHERE ticker = 'SPY';`)
 	require.NoError(t, err)
-	delta, err := store.Refresh(context.Background())
+	_, err = store.Refresh(context.Background())
 	require.NoError(t, err)
-	require.Len(t, delta.Added, 1)
 
+	mf.followUniverse()
 	assert.Eventually(t, func() bool {
 		got := mf.streamTickers()
 		return len(got) == 2 && got[0] == "COIN" && got[1] == "NEWCO"
 	}, 5*time.Second, 10*time.Millisecond)
 	assert.Equal(t, int64(14), mf.symbolInfos()[1].ID)
+
+	// A change after it follows: delivered by the next Refresh.
+	_, err = db.Exec(`
+		INSERT INTO market.security (id, kind, name, in_universe, market_id) VALUES (15, 'equity', 'Later', true, 1);
+		INSERT INTO market.security_listing (security_id, ticker) VALUES (15, 'LATER');`)
+	require.NoError(t, err)
+	_, err = store.Refresh(context.Background())
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool {
+		got := mf.streamTickers()
+		return len(got) == 3 && got[1] == "LATER"
+	}, 5*time.Second, 10*time.Millisecond)
 }

@@ -162,6 +162,11 @@ type MassiveFetcher struct {
 	// data (static symbols), which backfills each key's whole range.
 	coverage massiveconfig.Coverage
 
+	// builtWith is the universe NewBgWorker read to build the symbols; nil
+	// without reference data. followUniverse brings the symbols from it to
+	// the universe its subscription starts from.
+	builtWith []refdata.Security
+
 	// symMu guards config.SymbolInfos and config.Symbols, which change when
 	// the universe does (applyUniverseDelta). Read them through symbolInfos.
 	symMu sync.RWMutex
@@ -210,6 +215,7 @@ func NewBgWorker(conf map[string]interface{}) (bgworker.BgWorker, error) {
 	// The universe comes from the reference data when it is configured (sql:),
 	// otherwise from the static symbols list.
 	var coverage massiveconfig.Coverage
+	var builtWith []refdata.Security
 	if store := refdata.Default(); store != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), massiveconfig.DBQueryTimeout)
 		universe, err := store.Universe(ctx)
@@ -222,6 +228,7 @@ func NewBgWorker(conf map[string]interface{}) (bgworker.BgWorker, error) {
 		}
 		symbolInfos := massiveconfig.SymbolInfosFromUniverse(universe)
 		coverage = store.Coverage(coverageVendor)
+		builtWith = universe
 		config.SymbolInfos = symbolInfos
 		// Also populate Symbols for WebSocket streaming (which ignores dates).
 		config.Symbols = make([]string, len(symbolInfos))
@@ -302,6 +309,7 @@ func NewBgWorker(conf map[string]interface{}) (bgworker.BgWorker, error) {
 		cancel:           cancel,
 		httpClient:       httpClient,
 		coverage:         coverage,
+		builtWith:        builtWith,
 		subMgr:           subMgr,
 		dynClients:       dynClients,
 		enabledTickTypes: enabledTickTypes,
