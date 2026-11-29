@@ -203,3 +203,35 @@ func TestLegacyRowsGetTheirFIGIAndCIK(t *testing.T) {
 	p := build(known, []vendors.MassiveTicker{mt("AAPL", "BBG000B9XRY4", "0000320193")}, tradable("AAPL"))
 	assert.Equal(t, []Identity{{ID: 1, CompositeFIGI: "BBG000B9XRY4", CIK: "0000320193"}}, p.Identity)
 }
+
+func TestALegacyDelistedSecurityReturns(t *testing.T) {
+	// taichi's PSNYW: delisted in August as security 4837, with no FIGI or
+	// CIK recorded (a legacy row); Massive lists it again.
+	known := []Known{{ID: 4837, InUniverse: false, LastTicker: "PSNYW"}}
+	p := build(known, []vendors.MassiveTicker{mt("PSNYW", "BBG017H4W5K7", "0001884082")}, tradable("PSNYW"))
+	assert.Empty(t, p.New, "no duplicate security")
+	assert.Equal(t, []Rename{{ID: 4837, From: "", To: "PSNYW"}}, p.Rename)
+	assert.Equal(t, []int64{4837}, p.Reactivate)
+	assert.Equal(t, []Identity{{ID: 4837, CompositeFIGI: "BBG017H4W5K7", CIK: "0001884082"}}, p.Identity)
+}
+
+func TestALegacyDelistedTickerReusedByAnotherCompany(t *testing.T) {
+	known := []Known{{ID: 1, CIK: "C1", LastTicker: "XYZ"}}
+	p := build(known, []vendors.MassiveTicker{mt("XYZ", "F2", "C2")}, tradable("XYZ"))
+	assert.Equal(t, []string{"XYZ"}, newTickers(p), "the CIK differs: a new security")
+	assert.Empty(t, p.Rename)
+}
+
+func TestTwoLegacySecuritiesWithTheSameLastTickerAreAmbiguous(t *testing.T) {
+	known := []Known{{ID: 1, LastTicker: "XYZ"}, {ID: 2, LastTicker: "XYZ"}}
+	p := build(known, []vendors.MassiveTicker{mt("XYZ", "F2", "C2")}, tradable("XYZ"))
+	assert.Equal(t, []string{"XYZ"}, newTickers(p))
+	assert.Empty(t, p.Rename)
+}
+
+func TestADelistedSecurityWithAFIGIReturnsOnlyByItsFIGI(t *testing.T) {
+	// Not legacy: it has a FIGI, and the ticker's new FIGI is another one.
+	known := []Known{{ID: 1, CompositeFIGI: "F1", LastTicker: "XYZ"}}
+	p := build(known, []vendors.MassiveTicker{mt("XYZ", "F2", "")}, tradable("XYZ"))
+	assert.Equal(t, []string{"XYZ"}, newTickers(p))
+}

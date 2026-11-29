@@ -433,3 +433,35 @@ Port of fin's `fin/classification.py` and `classify_equities`:
     - 350 stale Alpaca rows were marked untradable.
     - The universe is unchanged.
   - **Real run 2:** everything at 0.
+
+## 6.7 Parity with `fin sync` (2026-11-28/29)
+
+**Setup.**
+- **Baseline:** taichi's backup from before today's `fin sync` (`~/backups/fa_techan-taichi-20261128-1329-pre-fin-sync.dump`). Its universe was 11,794, with the 351-delisting backlog. It is the pre-cut-over state that matters: 5.2's dump will be taichi after this, and close to `refdata_scratch`.
+- **Copy A:** fin `26829a2`, `fin sync --force-delist`, the old layout.
+- **Copy B:** bootstrap, `tool refdata migrate`, `tool refdata sync`.
+- **Same inputs:** both ran at the same time against the live vendors. Both used the same Yahoo answers: fin's checkpoint from taichi, under a scratch `HOME`, and the same answers seeded into B's `market.yahoo_profile_cache`.
+
+**Found and fixed (Tier 1, `plan.go`):**
+- **The defect:** on its first run, Go created a **second security for PSNYW**. Legacy row 4837 had been delisted in August and had no FIGI or CIK, so rule 1 could not find it; no security held PSNYW open, so rule 2 did not apply either. fin reactivated 4837 by ticker. The spec's "returning security" intends no new security; its example simply assumed a FIGI.
+- **The fix:** D5 rule 2 extends to a delisted legacy security whose *last* listing had the ticker, unless the CIK differs or two such securities share it (`design.md`, plus a new spec scenario).
+- **Tests:** the return, a CIK change, the ambiguous case, and a non-legacy security. Removing the rule fails `TestALegacyDelistedSecurityReturns`.
+
+**Result after the fix,** comparing A's `asset`/`equity` with B's `market` by ticker:
+
+| | fin (A) | Go (B) | Differences |
+|---|---|---|---|
+| Universe (security id and ticker) | 12,016 | 12,016 | **none**; even the new securities' ids match |
+| Classification (sector, industry, source) | 6,154 | 6,154 | **none** |
+| Open index memberships | 669 | 669 | **none** (NDX +1 −3, S&P +13 −10 on both) |
+| Names and first listing dates | 12,016 | 12,016 | **none** |
+| Markets (with NASDAQ tiers) | 12,016 | 12,016 | **none** (28 tier corrections on both) |
+| Alpaca tradability in the universe | 12,015 | 12,016 | PSNYW: see below |
+
+**Intended differences:**
+1. **No percentage cap.** fin needed `--force-delist` for the 351 delistings. Go applied them unprompted: both vendor lists were full size (D7).
+2. **Identity is recorded.** 11,406 securities get a FIGI or CIK, which fin never stored (D5).
+3. **History is kept.** Delistings end a listing (`valid_to`), and leaving an index ends a membership, where fin set `delisted` and deleted the `equity_index` row (D4).
+4. **Tradability for every open listing.** PSNYW, reactivated, gets an Alpaca row, which fin never created for a returning asset. Go also marks untradable every Alpaca row not seen in the run: 360, against fin's 10, which counted only active symbols. Inside the universe the two agree.
+
+**Time:** fin 106 s, Go 341 s, with OpenFIGI without an API key about 5 minutes of it. A key (`sql.sync.openfigi_api_key`) brings that to under a minute.

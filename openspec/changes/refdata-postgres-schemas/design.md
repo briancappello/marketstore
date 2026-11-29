@@ -147,6 +147,7 @@ Together the two sources cover 97.55% of the universe, with no collisions (`note
    - Its open listing for that ticker continues.
    - If the security holds a different open ticker, that is a **rename**: close the old listing and open the new one.
 2. **No FIGI match, but the ticker's open listing belongs to a security without a FIGI** (legacy rows before the first sync). It is the same security, and the FIGI is recorded. The exception is a CIK mismatch (below), which makes it rule 3.
+   - **A legacy security that returns.** When no security holds the ticker open, a delisted security without a FIGI whose *last* listing had that ticker is the same security, and gets a new open listing (taichi's PSNYW, found by the parity run, 6.7). A CIK mismatch makes it rule 3. When two such securities share the last ticker, it is too ambiguous: rule 3.
 3. **Otherwise** it is a **new security.** If another security still holds the ticker's open listing, that listing is closed first. That is ticker reuse: the old security keeps its history and stops matching the ticker.
 
 **No usable FIGI: the CIK decides.** A ticker has no usable FIGI when neither source gives one, or when one FIGI is effective for two or more tickers in the same run (a collision, counted as `figi_collision`). For such a ticker:

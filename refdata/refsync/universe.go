@@ -19,9 +19,15 @@ type querier interface {
 // LoadKnown reads every security with its open ticker.
 func LoadKnown(ctx context.Context, q querier) ([]Known, error) {
 	rows, err := q.Query(ctx, `
-		SELECT s.id, coalesce(s.composite_figi, ''), coalesce(s.cik, ''), s.in_universe, coalesce(l.ticker, '')
+		SELECT s.id, coalesce(s.composite_figi, ''), coalesce(s.cik, ''), s.in_universe, coalesce(l.ticker, ''),
+		       coalesce(last.ticker, '')
 		FROM market.security s
 		LEFT JOIN market.security_listing l ON l.security_id = s.id AND l.valid_to IS NULL
+		LEFT JOIN LATERAL (
+			SELECT ticker FROM market.security_listing p
+			WHERE p.security_id = s.id AND l.id IS NULL
+			ORDER BY p.valid_to DESC NULLS LAST, p.id DESC LIMIT 1
+		) last ON true
 		ORDER BY s.id`)
 	if err != nil {
 		return nil, fmt.Errorf("read the securities: %w", err)
@@ -30,7 +36,7 @@ func LoadKnown(ctx context.Context, q querier) ([]Known, error) {
 	var out []Known
 	for rows.Next() {
 		var k Known
-		if err := rows.Scan(&k.ID, &k.CompositeFIGI, &k.CIK, &k.InUniverse, &k.OpenTicker); err != nil {
+		if err := rows.Scan(&k.ID, &k.CompositeFIGI, &k.CIK, &k.InUniverse, &k.OpenTicker, &k.LastTicker); err != nil {
 			return nil, fmt.Errorf("read the securities: %w", err)
 		}
 		out = append(out, k)

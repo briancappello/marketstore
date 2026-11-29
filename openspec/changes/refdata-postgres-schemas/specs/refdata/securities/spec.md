@@ -44,6 +44,10 @@ Delisting and deactivation SHALL be decided per security, after every ticker is 
 - **WHEN** PSNYW was delisted for security A (FIGI `BBG017H4W5K7`), and Massive lists PSNYW again with FIGI `BBG017H4W5K7`
 - **THEN** A gets a new open PSNYW listing, and no new security is created
 
+#### Scenario: A legacy security returns
+- **WHEN** PSNYW was delisted for security A, which has no recorded FIGI or CIK (a row from before the first sync), no security holds PSNYW, and Massive lists PSNYW again
+- **THEN** A gets a new open PSNYW listing and Massive's FIGI and CIK, and no new security is created
+
 #### Scenario: A rename
 - **WHEN** security A holds an open listing for `FB`, and Massive lists A's FIGI under `META`
 - **THEN** A's `FB` listing ends and A gets an open `META` listing, A is not delisted, and A's first-listed date is unchanged

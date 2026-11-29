@@ -19,6 +19,8 @@ type Known struct {
 	InUniverse    bool
 	// OpenTicker is the ticker of its open listing; empty when delisted.
 	OpenTicker string
+	// LastTicker is a delisted security's last ticker.
+	LastTicker string
 }
 
 // NewSecurity is a security to create, with an open listing for Ticker.
@@ -87,8 +89,18 @@ func Build(in Input) Plan {
 	byID := map[int64]*Known{}
 	byFIGI := map[string]*Known{}
 	byTicker := map[string]*Known{}
+	// Delisted legacy securities (no FIGI) by their last ticker; nil when
+	// several share one, which is too ambiguous to match.
+	legacyByLast := map[string]*Known{}
 	for i := range in.Known {
 		k := &in.Known[i]
+		if k.OpenTicker == "" && k.LastTicker != "" && k.CompositeFIGI == "" {
+			if _, dup := legacyByLast[k.LastTicker]; dup {
+				legacyByLast[k.LastTicker] = nil
+			} else {
+				legacyByLast[k.LastTicker] = k
+			}
+		}
 		byID[k.ID] = k
 		if k.CompositeFIGI != "" {
 			byFIGI[k.CompositeFIGI] = k
@@ -160,6 +172,24 @@ func Build(in Input) Plan {
 		holder := byTicker[t.Ticker]
 		if holder != nil && claimed[holder.ID] != "" {
 			holder = nil // already claimed by a FIGI under another ticker
+		}
+		// No open holder: a delisted legacy security (no FIGI, so rule 1
+		// cannot find it) whose last ticker this is comes back, unless its
+		// CIK differs. fin sync matched such returns by ticker alone.
+		if returning := legacyByLast[t.Ticker]; byTicker[t.Ticker] == nil && returning != nil &&
+			claimed[returning.ID] == "" && !(returning.CIK != "" && t.CIK != "" && returning.CIK != t.CIK) {
+			claimed[returning.ID] = t.Ticker
+			id := Identity{ID: returning.ID, CompositeFIGI: f}
+			if returning.CIK == "" {
+				id.CIK = t.CIK
+			}
+			if id.CompositeFIGI != "" || id.CIK != "" {
+				p.Identity = append(p.Identity, id)
+			}
+			if f == "" {
+				counts["identity_unverified"]++
+			}
+			continue
 		}
 		cikDiffers := holder != nil && holder.CIK != "" && t.CIK != "" && holder.CIK != t.CIK
 
