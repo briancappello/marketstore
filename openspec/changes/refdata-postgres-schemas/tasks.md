@@ -73,5 +73,5 @@ Tasks marked **[fin]** or **[fa-techan]** are done in those repositories. Each i
 
 ## 7. Replicas and documentation
 
-- [ ] 7.1 Update `docs/replication/replica-postgres.md` and `examples/replication/mkts-replica.yml` for `market_reader` (created by `refdata/bootstrap.sql`) and a `sql:` section on the replica, and document the `sql:` section in the main config docs. Verify that the example parses (YAML test) and that a scratch reader instance loads classifications from a scratch master database.
+- [x] 7.1 Update `docs/replication/replica-postgres.md` and `examples/replication/mkts-replica.yml` for `market_reader` (created by `refdata/bootstrap.sql`) and a `sql:` section on the replica, and document the `sql:` section in the main config docs. Verify that the example parses (YAML test) and that a scratch reader instance loads classifications from a scratch master database.
 - [ ] 7.2 p1 as a reader of taichi's database, once the user's network design is in place. Verify that the aggregates' mapping counts in p1's log equal taichi's, and that the sector list matches at a quiet time (the doc's verification steps).

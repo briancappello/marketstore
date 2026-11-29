@@ -42,3 +42,17 @@ replication:
   # How long the change ledger remembers which bucket ranges changed, for
   # replicas offline longer than the log keeps. At least log_max_age.
   ledger_max_age: 720h
+
+# Reference data (docs/reference-data.md): the symbol universe, sectors,
+# industries and index memberships, in the master's Postgres. The master
+# migrates the schema at startup and, with sync enabled, runs the daily sync.
+# Replicas read the same database as market_reader.
+#
+# sql:
+#   dsn: "postgres://marketstore:PASSWORD@localhost:5432/fa_techan?sslmode=disable"
+#   sync:
+#     enabled: true
+#     time: "01:30"            # America/New_York
+#     massive_api_key: "..."
+#     alpaca_api_key: "..."
+#     alpaca_api_secret: "..."

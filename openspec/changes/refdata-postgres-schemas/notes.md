@@ -465,3 +465,18 @@ Port of fin's `fin/classification.py` and `classify_equities`:
 4. **Tradability for every open listing.** PSNYW, reactivated, gets an Alpaca row, which fin never created for a returning asset. Go also marks untradable every Alpaca row not seen in the run: 360, against fin's 10, which counted only active symbols. Inside the universe the two agree.
 
 **Time:** fin 106 s, Go 341 s, with OpenFIGI without an API key about 5 minutes of it. A key (`sql.sync.openfigi_api_key`) brings that to under a minute.
+
+## 7.1 Docs (2026-11-29)
+
+- **New `docs/reference-data.md`:** the three schemas and their owner roles, the main tables and views, the bootstrap, migrating, the Python side, the `sql:` keys with their defaults, startup behaviour, the removed keys, the sync's phases, safety and schedule, `sync_run`, and `tool refdata sync [--dry-run]`. README's options table links to it.
+- **`docs/replication/replica-postgres.md`, rewritten:** `market_reader` from `refdata/bootstrap.sql` (only its password is left to set), a `sql:` section on the replica, aggregates with only `refresh`, `sql.sync` ignored on a replica, and the schema-version log line. The network requirements and the verification steps are kept.
+- **Examples:** `examples/replication/mkts-replica.yml` has an active `sql:` section as `market_reader`, and `mkts-master.yml` a commented one.
+- **The massive plugin's docs** (Tier 2: they described the keys this change removed): `contrib/massive/README.md` replaces "Dynamic Symbols from PostgreSQL" with "Symbols from the reference data", and `mkts.example.yml` drops the `symbols_dsn` options.
+- **Tests:**
+  - The replica example parses as a replica with a `market_reader` DSN and sync disabled.
+  - The massive example parses: until now, no test parsed it.
+- **Live check:** a scratch replica (a dead `master_host`, `sql:` as `market_reader`, sync enabled on purpose) against a migrated copy of taichi's data, with the real watchlist plugin:
+  - `[refdata] connected as a reader` and `sql.sync.enabled is ignored on a replica`.
+  - Mappings: 6,126 sector and 5,957 industry, the master's counts.
+  - No migration ran (goose rows unchanged), and no `sync_run` row was written.
+  - An `UPDATE` as `market_reader` gets `permission denied`.

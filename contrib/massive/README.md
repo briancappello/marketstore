@@ -20,9 +20,7 @@ configuration file under `bgworkers`.
 | `base_url`            | string            | `https://api.massive.com`  | REST API base URL                                                                         |
 | `ws_server`           | string            | `wss://socket.massive.com` | WebSocket server URL                                                                      |
 | `ws_data_types`       | []string          | `["1Min"]`                 | Data types to stream via WebSocket: `1Min`, `1Sec`, `quotes`, `trades`                    |
-| `symbols`             | []string          | `["*"]`                    | Symbols to subscribe to (use `*` for all)                                                 |
-| `symbols_dsn`         | string            | (none)                     | PostgreSQL connection string for dynamic symbol lookup (overrides `symbols` if set)       |
-| `symbols_query`       | string            | (none)                     | SQL query returning a single column of symbols (required when `symbols_dsn` is set)       |
+| `symbols`             | []string          | `["*"]`                    | Symbols to subscribe to (use `*` for all); ignored when the reference data (`sql:`) is configured |
 | `query_start`         | map[string]string | (none)                     | Start dates per frequency for backfill. Keys are timeframes (e.g., `1Min`, `1D`) or `trades`/`quotes`. |
 | `backfill_batch_size` | int               | `50000`                    | Pagination limit for REST API backfill                                                    |
 | `splits_sync`         | bool              | `true`                     | Sync split events from Massive into `{symbol}/1D/SPLITS` (see [Adjusted prices](#adjusted-prices)) |
@@ -53,64 +51,31 @@ Note: `ws_data_types` controls real-time WebSocket streaming, while `query_start
 controls which data types are backfilled. They are independent - you can stream
 `1Min` bars without backfilling them, or backfill `1D` bars without streaming them.
 
-### Dynamic Symbols from PostgreSQL
+### Symbols from the reference data
 
-Instead of defining a static symbol list, you can query symbols from a PostgreSQL
-database at startup. This is useful when managing symbols through an external system.
+With a top-level `sql:` section in `mkts.yml` (see
+[docs/reference-data.md](../../docs/reference-data.md)), the plugin takes its
+symbols from the reference data's universe (`market.universe`) instead of
+`symbols`:
 
-```yaml
-bgworkers:
-  - module: massive.so
-    name: Massive
-    config:
-      api_key: your_api_key
-      ws_data_types: ["1Min"]
-      # Query symbols from PostgreSQL instead of using static list
-      symbols_dsn: "postgres://user:password@localhost:5432/mydb?sslmode=disable"
-      symbols_query: "SELECT symbol FROM tracked_symbols WHERE active = true"
-      query_start:
-        1Min: "2024-01-01"
-```
+- **Per-security backfill coverage.** Each symbol carries its security id,
+  which keys its coverage in `market.security_vendor_coverage` for the `1Min`
+  and `1D` keys of `query_start`. A backfill fetches only what is not covered
+  yet. Other keys are backfilled over their whole range.
+- **Listing dates.** A security's `first_listed` date, when it is later than
+  `query_start`, is where its backfill starts.
+- **A live universe.** When the daily sync changes the universe, the plugin
+  follows without a restart: it subscribes added tickers on a live
+  connection (or on the next connect), backfills their history, and
+  unsubscribes removed ones. Stored data of removed symbols is kept.
+- **An empty universe** makes the plugin fail to start: run the sync first.
 
-When `symbols_dsn` is set:
-- The `symbols` field is ignored
-- The query must return a single column containing symbol strings
-- If the database connection fails or returns no symbols, the plugin fails to start
-- Symbols are fetched once at startup (restart MarketStore to reload symbols)
+The former `symbols_dsn`, `symbols_query` and `sync_queries` keys are
+removed; a config that has them fails to parse.
 
-#### Per-Symbol Listing Dates
-
-The database query can optionally return a second column with the symbol's listing
-date. When a listing date is provided and is more recent than the global `query_start`,
-backfilling for that symbol starts from the listing date instead.
-
-This is useful for newer symbols (e.g., IPOs) where requesting data before their
-listing date would be wasteful.
-
-```yaml
-bgworkers:
-  - module: massive.so
-    name: Massive
-    config:
-      api_key: your_api_key
-      ws_data_types: ["1Min"]
-      symbols_dsn: "postgres://user:password@localhost:5432/mydb?sslmode=disable"
-      # Query returns (symbol, listing_date) pairs
-      symbols_query: "SELECT symbol, listing_date FROM tracked_symbols WHERE active = true"
-      query_start:
-        1Min: "2020-01-01"  # Global start, but newer symbols use their listing date
-```
-
-**Listing date behavior:**
-- If `listing_date` is `NULL`, the global `query_start` is used
-- If `listing_date` is earlier than `query_start`, the global `query_start` is used
-- If `listing_date` is more recent than `query_start`, backfilling starts from `listing_date`
-- If `listing_date` is in the future, backfilling is skipped (but WebSocket streaming still subscribes)
-
-**Supported date formats:**
-- PostgreSQL `DATE` type
-- PostgreSQL `TIMESTAMP` or `TIMESTAMPTZ` (time portion is ignored)
-- Text in `YYYY-MM-DD` format
+The backfill commands (`backfill/flatfiles`, `backfill/rest`) read the same
+`sql:` section from `-config`, as readers: they never migrate, and refuse a
+schema older than their own.
 
 ### Testing with Mock Server
 

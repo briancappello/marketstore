@@ -87,6 +87,7 @@ In order to run MarketStore, a YAML config file is needed. A default file (mkts.
 | disable_variable_compression | bool   | disables the default compression of variable data                                           |
 | triggers                     | slice  | List of trigger plugins                                                                     |
 |  bgworkers                   | slice  | List of background worker plugins                                                           |
+| sql                          | map    | Postgres reference data (symbol universe, sectors, indexes) and its daily sync; see [docs/reference-data.md](docs/reference-data.md) |
 
 ### Default mkts.yml
 ```yml

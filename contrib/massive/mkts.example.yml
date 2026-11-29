@@ -88,13 +88,8 @@ bgworkers:
       symbols:
         - AAPL
         - SPY
-      # Option 2: Dynamic symbols from PostgreSQL (overrides 'symbols' if set)
-      # symbols_dsn: "postgres://user:password@localhost:5432/mydb?sslmode=disable"
-      # symbols_query: "SELECT symbol FROM tracked_symbols WHERE active = true"
-      # Option 3: Dynamic symbols with per-symbol listing dates
-      # The query can return 2 columns: (symbol, listing_date)
-      # If listing_date is more recent than query_start, backfill uses listing_date
-      # symbols_query: "SELECT symbol, listing_date FROM tracked_symbols WHERE active = true"
+      # Option 2: the reference data's universe, from a top-level sql:
+      # section (overrides 'symbols'; see docs/reference-data.md).
       # query_start controls backfill independently of streaming.
       # Keys are timeframes (1Min, 5Min, 1H, 1D, etc.) or 'trades'/'quotes'.
       # All keys will be backfilled; use ondiskagg trigger for aggregations.
