@@ -89,6 +89,15 @@ unit-test:
 	# marketstore/contrib/stream/shelf/shelf_test.go fails if "-race" enabled...
 	# GOFLAGS="$(GOFLAGS)" go test -race -coverprofile=coverage.txt -covermode=atomic ./...
 	GOFLAGS="$(GOFLAGS)" go test -coverprofile=coverage.txt -covermode=atomic ./...
+	@test -n "$$REFDATA_TEST_DSN" || echo "NOTE: REFDATA_TEST_DSN is not set, so the Postgres tests of the reference data were SKIPPED. Run: make refdata-test"
+
+# The reference data's tests need a Postgres server to create throwaway
+# databases on. REFDATA_TEST_DSN is a URL-form DSN of a superuser there (the
+# bootstrap creates roles), for example postgres://tester@127.0.0.1:5432/postgres.
+# Without it those tests skip, and unit-test passes without running them.
+refdata-test:
+	@test -n "$$REFDATA_TEST_DSN" || { echo "REFDATA_TEST_DSN is not set: see the comment above this target"; exit 1; }
+	GOFLAGS="$(GOFLAGS)" go test -count=1 ./refdata/... ./internal/di/... ./cmd/tool/refdata/... ./contrib/massive/...
 
 import-csv-test:
 	@tests/integ/bin/runtests.sh

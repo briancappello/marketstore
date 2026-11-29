@@ -40,6 +40,11 @@ make integration-test-jsonrpc     # Python pytest via Docker, JSON-RPC API
 make integration-test-grpc        # Python pytest via Docker, gRPC API
 make integration-test-contrib     # Tests contrib/ice plugin
 
+# Reference data (package refdata): these tests need Postgres. Without
+# REFDATA_TEST_DSN they SKIP, and `make unit-test` passes without running them.
+# The DSN is a superuser's, in URL form; each test creates its own database.
+REFDATA_TEST_DSN=postgres://tester@127.0.0.1:5432/postgres make refdata-test
+
 # Full suite (build + unit + integration)
 make test
 
