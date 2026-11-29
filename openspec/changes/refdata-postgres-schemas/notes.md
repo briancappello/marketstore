@@ -500,3 +500,33 @@ fin `8b8ceb1` on `feat/refdata-schemas`, and fa-techan `uv.lock` follows.
   - `fin --help` lists only `watchlists`.
   - fin: 251 passed, 3 skipped (the contract test, without its variables), plus the known `test_top_10_at_checkpoints` failure. That is the baseline's 253, plus 1 test added in 4.5, minus the 3 removed.
   - fa-techan: 363 passed.
+
+## 5.2 Cut-over on taichi (2026-11-28, 18:19–18:25 MST, markets closed; approved by the user)
+
+**Before:**
+- **Builds:** marketstore `7c7f5b87`, marketstore-watchlists `43dd0a1`, fin `chore/fin-stack-build` `26829a2`, fa-techan `master` `ec26b64`.
+- **Database state:** alembic `bd1e56f14382,a3c5e7f9b1d2`; universe 12,016 (`asset WHERE is_active AND delisted IS NULL`).
+- **Backups** (all in `~/backups/`): `fa_techan-taichi-20261128-1819-pre-cutover.dump`, `mkts.yml-20261128-1819-pre-cutover` (mode 600), and `universe-20261128-1819-pre-cutover.txt`.
+- **No scheduled `fin sync`:** no crontab entry and no timer. fa-techan does not run as a service on taichi.
+
+**Steps:**
+1. **Checkouts:** fast-forwarded to marketstore `51d472af`, watchlists `5eb5ea2`, fin `feat/refdata-schemas` `8b8ceb1`, fa-techan `feat/refdata-schemas` `1cf2329`.
+2. **Build:** stopped marketstore, then `deploy.sh --no-restart` (13 s; prod at `51d472af`).
+3. **Bootstrap:** `psql -U postgres -d fa_techan -f refdata/bootstrap.sql`, through the local socket; no `sudo` was needed.
+   - `marketstore` got a random password, kept in `~/.config/marketstore/pg-marketstore.pw` (mode 600).
+   - `market_reader` has no password yet: that waits for 7.2.
+4. **Migrate:** `tool refdata migrate` as `marketstore`: 4 migrations in 225 ms.
+5. **Python side:** `uv sync` and `uv run db upgrade head` in fa-techan (2.0 s): `fin` is at `0001fin` and `web` at `0001web`, and `public` is empty.
+6. **`mkts.yml`:** removed the aggregates' `dsn`/`query` (now `refresh: "1h"`), and the massive plugin's `symbols_dsn`, `symbols_query` and `sync_queries`, along with their stale comment. Added `sql:` with the `marketstore` DSN and the sync keys, sync disabled until 6.8. Mode 600. The diff against the backup is exactly that.
+7. **Started** marketstore.
+
+**Verified:**
+- **The universe** is identical to the pre-cut-over one: all 12,016 rows of id, ticker and listing date.
+- **Log:** `[refdata] schema market is up to date`, `[massive] loaded 12016 symbols from the universe (5987 with listing dates)`, `[sector_aggregate] loaded 6126 mappings` and `[industry_aggregate] loaded 5957 mappings`. No errors; one warning about `replication_log` that also appears on earlier restarts.
+- **The startup backfill** (2 min 39 s) fetched the 632 tickers today's `fin sync` had added. The old build had read its universe at 10:47, before that sync.
+- **p1's replica** reconnected after its 320 s backoff (18:24:40) and reached lag 0, with the new tickers' splits included.
+- **fa-techan** on taichi, through uvicorn on a spare port: `/health` ok, `/finance/symbols` 6,154, `/finance/sectors` 11 sectors covering 6,126 equities, and `/finance/indexes` lists the five indexes. taichi has no app users to log in with; the rehearsal (5.1) covered login and tokens.
+
+**Rollback**, if needed: restore the dump into a fresh database, `git -C ~/.local/share/marketstore reset --hard 7c7f5b87`, rebuild, restore `mkts.yml` from the backup, and check fin and fa-techan out at the commits above.
+
+**Found:** `tool refdata status` prints goose's `tstamp` (a `timestamp` without a time zone, in server-local time) with a `Z` suffix. Fixed separately.
