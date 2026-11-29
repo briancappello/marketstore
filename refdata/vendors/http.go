@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -66,7 +67,7 @@ func do(ctx context.Context, client *http.Client, r retry, newReq func() (*http.
 				return nil
 			}
 		}
-		lastErr = err
+		lastErr = withoutURL(err)
 		if attempt == r.attempts {
 			break
 		}
@@ -91,4 +92,19 @@ func getJSON(ctx context.Context, client *http.Client, r retry, url string, head
 		}
 		return req, nil
 	}, out)
+}
+
+// withoutURL drops the request URL from a transport error, keeping the host
+// and the cause. Massive's API key is a query parameter, and these errors are
+// logged and stored in market.sync_run, which every reader role can read.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	host := "the vendor"
+	if u, parseErr := url.Parse(ue.URL); parseErr == nil && u.Host != "" {
+		host = u.Host
+	}
+	return fmt.Errorf("%s %s: %w", ue.Op, host, ue.Err)
 }

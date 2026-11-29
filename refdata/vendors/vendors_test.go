@@ -191,3 +191,18 @@ func TestNasdaqScreener(t *testing.T) {
 	require.Len(t, got.Failed, 1)
 	assert.Contains(t, got.Failed[0], "AMEX")
 }
+
+// A vendor error is logged and stored in market.sync_run, which the reader
+// roles can read: it must not carry the API key of the request's URL.
+func TestTransportErrorsCarryNoAPIKey(t *testing.T) {
+	m := &Massive{BaseURL: "http://127.0.0.1:1", APIKey: "SECRETKEY123", Client: http.DefaultClient,
+		retry: retry{attempts: 2, base: time.Millisecond}}
+	_, err := m.Tickers(context.Background())
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "SECRETKEY123")
+	assert.Contains(t, err.Error(), "127.0.0.1:1", "the host stays, to say which vendor failed")
+
+	_, err = m.Details(context.Background(), "AAPL")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "SECRETKEY123")
+}

@@ -387,3 +387,21 @@ func TestListSplitsAuthFailure(t *testing.T) {
 	_, err := ListSplits(srv.Client(), SplitsQuery{})
 	assert.ErrorIs(t, err, ErrAuthFailed)
 }
+
+// An error is logged, so it must not carry the API key the URL holds.
+func TestRequest_ErrorsCarryNoAPIKey(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	for name, base := range map[string]string{"an HTTP error": srv.URL, "a transport error": "http://127.0.0.1:1"} {
+		_, err := request(http.DefaultClient, base+"/v3/x?apiKey=SECRETKEY123&limit=10")
+		if assert.Error(t, err, name) {
+			assert.NotContains(t, err.Error(), "SECRETKEY123", name)
+			assert.Contains(t, err.Error(), "limit=10", "%s: the rest of the URL stays", name)
+		}
+	}
+}

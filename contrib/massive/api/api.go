@@ -560,6 +560,21 @@ func addAPIKey(nextURL string) string {
 	return u.String()
 }
 
+// withoutAPIKey is rawURL without its apiKey parameter, for logs and errors.
+func withoutAPIKey(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "(unparsable URL)"
+	}
+	q := u.Query()
+	if !q.Has("apiKey") {
+		return rawURL
+	}
+	q.Del("apiKey")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 func download(client *http.Client, endpointURL string) ([]byte, error) {
 	var body []byte
 	var err error
@@ -573,7 +588,7 @@ func download(client *http.Client, endpointURL string) ([]byte, error) {
 			return nil, err
 		}
 		if strings.Contains(err.Error(), "GOAWAY") {
-			log.Warn("[massive] rate limited, backing off... url=%s", endpointURL)
+			log.Warn("[massive] rate limited, backing off... url=%s", withoutAPIKey(endpointURL))
 			time.Sleep(5 * time.Second)
 			continue
 		}
@@ -592,15 +607,20 @@ func request(client *http.Client, endpointURL string) ([]byte, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		// A transport error names the request URL, API key included.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return nil, fmt.Errorf("%s %s: %w", ue.Op, withoutAPIKey(ue.URL), ue.Err)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("HTTP %d from %s: %w", resp.StatusCode, endpointURL, ErrAuthFailed)
+			return nil, fmt.Errorf("HTTP %d from %s: %w", resp.StatusCode, withoutAPIKey(endpointURL), ErrAuthFailed)
 		}
-		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, endpointURL)
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, withoutAPIKey(endpointURL))
 	}
 
 	var reader io.ReadCloser
