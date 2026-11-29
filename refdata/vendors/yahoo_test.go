@@ -24,6 +24,8 @@ type fakeYahoo struct {
 	crumb      atomic.Value
 	handshakes atomic.Int32
 	throttle   atomic.Int32 // the next N summary requests get 429
+	refuse     atomic.Bool  // the crumb endpoint answers 429
+	requests   atomic.Int32 // every request, of any kind
 }
 
 func newFakeYahoo(t *testing.T) *fakeYahoo {
@@ -31,7 +33,11 @@ func newFakeYahoo(t *testing.T) *fakeYahoo {
 	f := &fakeYahoo{}
 	f.crumb.Store("crumb-1")
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests.Add(1)
 		switch {
+		case r.URL.Path == "/crumb" && f.refuse.Load():
+			f.handshakes.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
 		case r.URL.Path == "/cookie":
 			http.SetCookie(w, &http.Cookie{Name: "A3", Value: "session", Path: "/"})
 			w.WriteHeader(http.StatusNotFound) // fc.yahoo.com answers 404, with the cookie
@@ -116,4 +122,51 @@ func TestYahooRenewsAnExpiredCrumbOnceForAllWorkers(t *testing.T) {
 	})
 	assert.Equal(t, map[string]YahooStatus{"AAPL": YahooFound, "SPY": YahooUnclassified, "BRK-B": YahooFound}, got)
 	assert.LessOrEqual(t, f.handshakes.Load(), int32(3), "renewed once, not once per worker")
+}
+
+// Yahoo throttles the crumb endpoint: the client must back off, not retry the
+// handshake for every symbol (6,000 equities were 60,000 requests).
+func TestYahooBacksOffWhenTheHandshakeIsRefused(t *testing.T) {
+	f := newFakeYahoo(t)
+	f.refuse.Store(true)
+	y := f.client()
+	y.Backoff = time.Hour // no second handshake during this test
+
+	symbols := make([]string, 200)
+	for i := range symbols {
+		symbols[i] = "AAPL"
+	}
+	failed := 0
+	y.Profiles(context.Background(), symbols, 4, func(p YahooProfile) {
+		if p.Status == YahooFailed {
+			failed++
+		}
+	})
+	assert.Equal(t, 200, failed, "every lookup fails")
+	assert.Equal(t, int32(1), f.handshakes.Load(), "one handshake, not one per symbol and retry")
+	assert.Equal(t, int32(2), f.requests.Load(), "the cookie and the crumb request, nothing else")
+
+	// Once the wait is over and Yahoo accepts again, lookups work.
+	f.refuse.Store(false)
+	y.mu.Lock()
+	y.refusedUntil = time.Now()
+	y.mu.Unlock()
+	assert.Equal(t, YahooFound, y.Profile(context.Background(), "AAPL").Status)
+}
+
+// A crumb that expires while Yahoo refuses new ones: lookups stop, they do
+// not keep sending the rejected crumb.
+func TestYahooStopsWhenARenewalIsRefused(t *testing.T) {
+	f := newFakeYahoo(t)
+	y := f.client()
+	y.Backoff = time.Hour
+	require.Equal(t, YahooFound, y.Profile(context.Background(), "AAPL").Status)
+
+	f.crumb.Store("crumb-2")
+	f.refuse.Store(true)
+	before := f.requests.Load()
+	for i := 0; i < 50; i++ {
+		assert.Equal(t, YahooFailed, y.Profile(context.Background(), "AAPL").Status)
+	}
+	assert.LessOrEqual(t, f.requests.Load()-before, int32(3), "one rejected lookup and one refused renewal")
 }

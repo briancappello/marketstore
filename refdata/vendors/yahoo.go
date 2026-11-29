@@ -3,6 +3,7 @@ package vendors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -44,8 +45,12 @@ type Yahoo struct {
 	Retries     int
 	Backoff     time.Duration // the first cooldown after throttling; doubles
 
-	mu    sync.Mutex // the crumb
+	mu    sync.Mutex // the crumb, and the handshake's backoff
 	crumb string
+	// After a refused handshake no new one is tried until refusedUntil;
+	// refusedFor is that wait, doubling with every refusal in a row.
+	refusedUntil time.Time
+	refusedFor   time.Duration
 
 	paceMu sync.Mutex // the pacer
 	next   time.Time
@@ -112,14 +117,49 @@ func (y *Yahoo) get(ctx context.Context, u string) (int, []byte, error) {
 	return resp.StatusCode, body, err
 }
 
+// maxHandshakeWait caps the wait between handshakes that Yahoo keeps refusing.
+const maxHandshakeWait = 5 * time.Minute
+
+// errHandshakeRefused: Yahoo refused the last handshake, and it is too soon to
+// try another.
+var errHandshakeRefused = errors.New("yahoo: the handshake was refused; backing off")
+
 // handshake gets a cookie and a crumb. stale is the crumb that was rejected:
 // when another worker already renewed it, that one is used.
+//
+// A refused handshake is not tried again at once. Every lookup needs the
+// crumb, so retrying per symbol would send tens of thousands of requests at a
+// Yahoo that is throttling. Until the wait is over, lookups fail without a
+// request; the wait doubles with every refusal in a row.
 func (y *Yahoo) handshake(ctx context.Context, stale string) (string, error) {
 	y.mu.Lock()
 	defer y.mu.Unlock()
 	if y.crumb != "" && y.crumb != stale {
 		return y.crumb, nil
 	}
+	if time.Now().Before(y.refusedUntil) {
+		return "", errHandshakeRefused
+	}
+	crumb, err := y.fetchCrumb(ctx)
+	if err != nil {
+		y.crumb = "" // a rejected crumb is of no further use
+		switch {
+		case y.refusedFor == 0:
+			y.refusedFor = y.Backoff
+		case y.refusedFor < maxHandshakeWait/2:
+			y.refusedFor *= 2
+		default:
+			y.refusedFor = maxHandshakeWait
+		}
+		y.refusedUntil = time.Now().Add(y.refusedFor)
+		return "", err
+	}
+	y.refusedFor = 0
+	y.crumb = crumb
+	return crumb, nil
+}
+
+func (y *Yahoo) fetchCrumb(ctx context.Context) (string, error) {
 	if _, _, err := y.get(ctx, y.CookieURL); err != nil { // a 404 still sets the cookie
 		return "", err
 	}
@@ -131,7 +171,6 @@ func (y *Yahoo) handshake(ctx context.Context, stale string) (string, error) {
 	if code != http.StatusOK || crumb == "" || strings.Contains(crumb, " ") {
 		return "", &yahooHTTPError{code: code}
 	}
-	y.crumb = crumb
 	return crumb, nil
 }
 
@@ -140,7 +179,8 @@ type yahooHTTPError struct{ code int }
 func (e *yahooHTTPError) Error() string { return "yahoo: HTTP " + http.StatusText(e.code) }
 
 // Profile looks up one Yahoo symbol. It never fails: an outcome that outlasts
-// the retries is YahooFailed.
+// the retries is YahooFailed, and so is a lookup while the handshake is
+// refused.
 func (y *Yahoo) Profile(ctx context.Context, symbol string) YahooProfile {
 	out := YahooProfile{Symbol: symbol, Status: YahooFailed}
 	cooldown := y.Backoff
@@ -151,9 +191,7 @@ func (y *Yahoo) Profile(ctx context.Context, symbol string) YahooProfile {
 		}
 		var err error
 		if crumb, err = y.handshake(ctx, ""); err != nil {
-			y.coolDown(cooldown)
-			cooldown *= 2
-			continue
+			return out // the handshake backs off for every lookup
 		}
 		if y.wait(ctx) != nil {
 			return out
@@ -168,8 +206,7 @@ func (y *Yahoo) Profile(ctx context.Context, symbol string) YahooProfile {
 		case code == http.StatusUnauthorized:
 			// The crumb expired: renew it (once, for all workers) and retry.
 			if _, err := y.handshake(ctx, crumb); err != nil {
-				y.coolDown(cooldown)
-				cooldown *= 2
+				return out
 			}
 		case code == http.StatusNotFound:
 			out.Status = YahooNotFound
