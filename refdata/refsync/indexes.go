@@ -101,6 +101,9 @@ func syncIndex(ctx context.Context, tx pgx.Tx, src vendors.IndexSource, tickers 
 		holder[t] = id
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	want := map[int64]bool{}
 	for _, t := range tickers {
 		if id, ok := holder[t]; ok {
@@ -125,6 +128,9 @@ func syncIndex(ctx context.Context, tx pgx.Tx, src vendors.IndexSource, tickers 
 		current[id] = true
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	if float64(len(want)) < minIndexShare*float64(len(current)) {
 		return fmt.Errorf("%d of the source's tickers resolve, fewer than %.0f%% of the index's %d members",
 			len(want), minIndexShare*100, len(current))

@@ -2,6 +2,7 @@ package refsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -265,12 +266,12 @@ func ensureMarket(ctx context.Context, tx pgx.Tx, market, exchange, mic string) 
 	if err == nil {
 		return id, nil
 	}
-	if err != pgx.ErrNoRows {
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("market %s: %w", market, err)
 	}
 	var exchangeID int64
 	err = tx.QueryRow(ctx, "SELECT id FROM market.exchange WHERE abbrev = $1", exchange).Scan(&exchangeID)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `INSERT INTO market.exchange (abbrev, mic, name) VALUES ($1, nullif($2, ''), $3)
 			RETURNING id`, exchange, micOf(exchange, mic), exchangeNames[exchange]).Scan(&exchangeID)
 	}
