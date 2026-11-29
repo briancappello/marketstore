@@ -32,7 +32,7 @@ func seedUniverse(t *testing.T, dsn string) {
 
 func useStore(t *testing.T, dsn string) *refdata.Store {
 	t.Helper()
-	s, err := refdata.Open(context.Background(), dsn, false)
+	s, err := refdata.OpenAndMigrate(context.Background(), dsn)
 	require.NoError(t, err)
 	refdata.SetDefault(s)
 	t.Cleanup(func() {

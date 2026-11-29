@@ -27,10 +27,9 @@ func TestOpenOnTheMasterMigrates(t *testing.T) {
 	err := refdatatest.Bootstrap(t, db)
 	require.NoError(t, err)
 
-	s, err := refdata.Open(context.Background(), refdatatest.AsRole(t, dsn, refdata.OwnerRole), false)
+	s, err := refdata.OpenAndMigrate(context.Background(), refdatatest.AsRole(t, dsn, refdata.OwnerRole))
 	require.NoError(t, err)
 	defer s.Close()
-	assert.False(t, s.IsReplica())
 	assert.Equal(t, refdata.LatestVersion(), dbVersion(t, db))
 }
 
@@ -46,10 +45,9 @@ func TestOpenOnAReplicaNeverMigrates(t *testing.T) {
 	require.NoError(t, err)
 
 	reader := refdatatest.AsRole(t, dsn, refdata.ReaderRole)
-	s, err := refdata.Open(context.Background(), reader, true)
+	s, err := refdata.Open(context.Background(), reader)
 	require.NoError(t, err, "a replica starts against an older schema")
 	defer s.Close()
-	assert.True(t, s.IsReplica())
 	assert.Equal(t, older, dbVersion(t, db), "and leaves it as it is")
 
 	err = refdata.CheckVersion(context.Background(), refdatatest.Open(t, reader))
@@ -67,7 +65,7 @@ func TestCheckVersionPassesAtTheLatestVersion(t *testing.T) {
 }
 
 func TestOpenOnTheMasterFailsWithoutTheDatabase(t *testing.T) {
-	_, err := refdata.Open(context.Background(), "postgres://marketstore@127.0.0.1:1/none?connect_timeout=2", false)
+	_, err := refdata.OpenAndMigrate(context.Background(), "postgres://marketstore@127.0.0.1:1/none?connect_timeout=2")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "connect to the reference data")
 }

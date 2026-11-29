@@ -25,7 +25,7 @@ func openRefdata(cfg *utils.MktsConfig) {
 		return
 	}
 	ctx := context.Background()
-	s, err := refdata.Open(ctx, cfg.SQL.DSN, true)
+	s, err := refdata.Open(ctx, cfg.SQL.DSN)
 	if err != nil {
 		log.Error("[flatfiles] open the reference data (sql.dsn): %v", err)
 		os.Exit(1)

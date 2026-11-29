@@ -54,7 +54,7 @@ stops. A sync already running (the server's schedule) makes it fail.`,
 				return fmt.Errorf("sql.sync.%s is required", key)
 			}
 		}
-		store, err := refdata.Open(ctx, cfg.SQL.DSN, true) // a reader: never migrates
+		store, err := refdata.Open(ctx, cfg.SQL.DSN) // never migrates
 		if err != nil {
 			return err
 		}

@@ -36,7 +36,6 @@ func TestTheMasterOpensAndPublishesTheReferenceData(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { refdata.SetDefault(nil); s.Close() })
 	assert.Same(t, s, refdata.Default())
-	assert.False(t, s.IsReplica())
 	assert.NoError(t, refdata.CheckVersion(context.Background(), db), "the master migrated")
 }
 
@@ -56,8 +55,9 @@ func TestAReplicaOpensAsAReader(t *testing.T) {
 	cfg.SQL = &utils.SQLSetting{DSN: refdatatest.AsRole(t, dsn, refdata.ReaderRole)}
 	s, err := di.NewContainer(cfg).OpenRefdata(context.Background())
 	require.NoError(t, err)
+	// No error is the proof: the reader role is not the schema's owner, and
+	// migrating as it is refused.
 	t.Cleanup(func() { refdata.SetDefault(nil); s.Close() })
-	assert.True(t, s.IsReplica())
 }
 
 func TestOnlyAMasterWithSyncEnabledSyncs(t *testing.T) {

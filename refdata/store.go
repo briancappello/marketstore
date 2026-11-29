@@ -16,8 +16,7 @@ import (
 
 // Store is an open connection to the reference data.
 type Store struct {
-	pool    *pgxpool.Pool
-	replica bool
+	pool *pgxpool.Pool
 
 	universe  universeState
 	refreshMu sync.Mutex // one Refresh at a time
@@ -26,43 +25,22 @@ type Store struct {
 // connectTimeout bounds the first connection and the migration at startup.
 const connectTimeout = 2 * time.Minute
 
-// Open connects to the reference data at dsn.
-//
-// On the master (replica false) it applies pending migrations first, and any
-// failure is returned: a master without its reference data would ingest the
-// wrong universe. A replica never migrates. When the database's schema is
-// older than this binary's, it logs an error naming both versions and goes on
-// with what is there.
-func Open(ctx context.Context, dsn string, replica bool) (*Store, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+// OpenAndMigrate connects to the reference data at dsn and applies pending
+// migrations. The master calls it, as the schema's owner. Any failure is
+// returned: a master without its reference data would ingest the wrong
+// universe.
+func OpenAndMigrate(ctx context.Context, dsn string) (*Store, error) {
+	s, err := connect(ctx, dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse sql.dsn: %w", err)
+		return nil, err
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("connect to the reference data: %w", err)
-	}
-	s := &Store{pool: pool, replica: replica}
-
 	startCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	if err := pool.Ping(startCtx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("connect to the reference data: %w", err)
-	}
-
 	db := s.sqlDB()
 	defer db.Close()
-	if replica {
-		if err := CheckVersion(startCtx, db); err != nil {
-			log.Error("[refdata] %v", err)
-		}
-		log.Info("[refdata] connected as a reader")
-		return s, nil
-	}
 	applied, err := Migrate(startCtx, db)
 	if err != nil {
-		pool.Close()
+		s.Close()
 		return nil, err
 	}
 	if len(applied) > 0 {
@@ -73,14 +51,48 @@ func Open(ctx context.Context, dsn string, replica bool) (*Store, error) {
 	return s, nil
 }
 
+// Open connects to the reference data at dsn without migrating it: replicas
+// and the tools use it, whatever they then read or write. When the
+// database's schema is older than this binary's, it logs an error naming both
+// versions and goes on with what is there. A caller that must not run on an
+// older schema checks with CheckVersion.
+func Open(ctx context.Context, dsn string) (*Store, error) {
+	s, err := connect(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	startCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := s.CheckVersion(startCtx); err != nil {
+		log.Error("[refdata] %v", err)
+	}
+	log.Info("[refdata] connected; the schema is migrated by the master, not here")
+	return s, nil
+}
+
+func connect(ctx context.Context, dsn string) (*Store, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse sql.dsn: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect to the reference data: %w", err)
+	}
+	startCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := pool.Ping(startCtx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect to the reference data: %w", err)
+	}
+	return &Store{pool: pool}, nil
+}
+
 // Close closes the connections.
 func (s *Store) Close() { s.pool.Close() }
 
 // Pool is the connection pool, for the reference-data sync.
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
-
-// IsReplica reports whether s was opened by a replica, which only reads.
-func (s *Store) IsReplica() bool { return s.replica }
 
 // sqlDB is a database/sql view of the pool, for goose. Closing it does not
 // close the pool.

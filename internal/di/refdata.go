@@ -17,7 +17,11 @@ func (c *Container) OpenRefdata(ctx context.Context) (*refdata.Store, error) {
 	if c.refdata != nil || c.mktsConfig.SQL == nil {
 		return c.refdata, nil
 	}
-	s, err := refdata.Open(ctx, c.mktsConfig.SQL.DSN, c.mktsConfig.Replication.IsReplica())
+	open := refdata.OpenAndMigrate
+	if c.mktsConfig.Replication.IsReplica() {
+		open = refdata.Open
+	}
+	s, err := open(ctx, c.mktsConfig.SQL.DSN)
 	if err != nil {
 		return nil, err
 	}

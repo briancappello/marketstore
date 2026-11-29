@@ -16,7 +16,7 @@ import (
 func openStore(t *testing.T) (*refdata.Store, *sql.DB) {
 	t.Helper()
 	dsn, db := migratedDSN(t)
-	s, err := refdata.Open(context.Background(), dsn, false)
+	s, err := refdata.OpenAndMigrate(context.Background(), dsn)
 	require.NoError(t, err)
 	t.Cleanup(s.Close)
 	return s, db

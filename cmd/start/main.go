@@ -138,13 +138,13 @@ func executeStart(cmd *cobra.Command, _ []string) error {
 	}
 	if refdataStore != nil {
 		defer refdataStore.Close()
-		if !refdataStore.IsReplica() {
+		if !config.Replication.IsReplica() {
 			// Universe changes reach subscribers (the massive plugin) within
 			// this interval even when they are not made by the sync.
 			go refdataStore.RefreshEvery(globalCtx, universeRefreshInterval)
 		}
-		if sync := c.NewRefdataSync(); sync != nil {
-			go sync.Schedule(globalCtx, config.SQL.Sync.Time)
+		if refSync := c.NewRefdataSync(); refSync != nil {
+			go refSync.Schedule(globalCtx, config.SQL.Sync.Time)
 		} else if config.SQL.Sync.Enabled {
 			log.Info("[refdata] sql.sync.enabled is ignored on a replica: only the master syncs")
 		}
