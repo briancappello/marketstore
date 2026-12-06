@@ -642,3 +642,69 @@ bgworkers:
 `))
 	assert.NoError(t, err)
 }
+
+func TestParseConfig_ExpandsEnvVars(t *testing.T) {
+	t.Parallel()
+
+	env := map[string]string{
+		"PG_PASS":        "p@ss:with#quotes\"and$dollar",
+		"MASSIVE_KEY":    "m-secret",
+		"ALPACA_KEY":     "a-key",
+		"ALPACA_SECRET":  "a-secret",
+		"OPENFIGI_KEY":   "f-key",
+		"WORKER_SECRET":  "w-secret",
+		"ALLOWED_ORIGIN": "https://fin.example.com",
+	}
+	lookup := func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}
+
+	yml := []byte(`
+# comment referencing ${UNSET_COMMENT_VAR} must be ignored
+root_directory: /tmp/x
+listen_port: 5993
+rest_allowed_origins:
+  - "${ALLOWED_ORIGIN}"
+sql:
+  dsn: "postgres://marketstore:${PG_PASS}@db.internal:5432/fin?sslmode=verify-full"
+  sync:
+    enabled: true
+    time: "01:30"
+    massive_api_key: "${MASSIVE_KEY}"
+    alpaca_api_key: "${ALPACA_KEY}"
+    alpaca_api_secret: "${ALPACA_SECRET}"
+    openfigi_api_key: "${OPENFIGI_KEY}"
+bgworkers:
+  - module: massive.so
+    name: MassiveFetcher
+    config:
+      api_key: "${WORKER_SECRET}"
+      literal_escaped: "$${NOT_EXPANDED}"
+      literal_dollar: "foo$bar"
+`)
+	cfg, err := parseConfigWithLookup(yml, lookup)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://fin.example.com"}, cfg.RESTAllowedOrigins)
+	assert.Equal(t, "postgres://marketstore:p@ss:with#quotes\"and$dollar@db.internal:5432/fin?sslmode=verify-full", cfg.SQL.DSN)
+	assert.Equal(t, "m-secret", cfg.SQL.Sync.MassiveAPIKey)
+	assert.Equal(t, "a-key", cfg.SQL.Sync.AlpacaAPIKey)
+	assert.Equal(t, "a-secret", cfg.SQL.Sync.AlpacaAPISecret)
+	assert.Equal(t, "f-key", cfg.SQL.Sync.OpenFIGIAPIKey)
+	assert.Equal(t, "w-secret", cfg.BgWorkers[0].Config["api_key"])
+	assert.Equal(t, "${NOT_EXPANDED}", cfg.BgWorkers[0].Config["literal_escaped"])
+	assert.Equal(t, "foo$bar", cfg.BgWorkers[0].Config["literal_dollar"])
+}
+
+func TestParseConfig_FailsOnUnsetEnvVar(t *testing.T) {
+	t.Parallel()
+
+	_, err := parseConfigWithLookup([]byte(`
+root_directory: /tmp/x
+listen_port: 5993
+sql:
+  dsn: "postgres://marketstore:${MISSING_PG_PASS}@localhost:5432/fin"
+`), func(string) (string, bool) { return "", false })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "MISSING_PG_PASS")
+}

@@ -32,11 +32,18 @@ var adoptedTables = []string{
 // foreign keys into market. Default privileges apply to tables the current
 // role creates, which Migrate checks is the schema's owner.
 var adoptGrants = fmt.Sprintf(`
-GRANT USAGE ON SCHEMA %[1]s TO %[2]s, %[3]s;
-GRANT SELECT, REFERENCES ON ALL TABLES IN SCHEMA %[1]s TO %[2]s;
+GRANT USAGE ON SCHEMA %[1]s TO %[3]s;
 GRANT SELECT ON ALL TABLES IN SCHEMA %[1]s TO %[3]s;
-ALTER DEFAULT PRIVILEGES IN SCHEMA %[1]s GRANT SELECT, REFERENCES ON TABLES TO %[2]s;
 ALTER DEFAULT PRIVILEGES IN SCHEMA %[1]s GRANT SELECT ON TABLES TO %[3]s;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%[2]s') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA %[1]s TO %[2]s';
+        EXECUTE 'GRANT SELECT, REFERENCES ON ALL TABLES IN SCHEMA %[1]s TO %[2]s';
+        EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA %[1]s GRANT SELECT, REFERENCES ON TABLES TO %[2]s';
+    END IF;
+END
+$$;
 `, Schema, AppRole, ReaderRole)
 
 // finRevision is fin's last alembic revision before this change. fresh.sql

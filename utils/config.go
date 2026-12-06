@@ -3,7 +3,9 @@ package utils
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -311,9 +313,137 @@ type aux struct {
 	} `yaml:"attrgroup_types"`
 }
 
+var configEnvPattern = regexp.MustCompile(`\$\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+func expandEnvString(s string, lookup func(string) (string, bool)) (string, error) {
+	if !strings.Contains(s, "$") {
+		return s, nil
+	}
+	var missingErr error
+	out := configEnvPattern.ReplaceAllStringFunc(s, func(match string) string {
+		if missingErr != nil {
+			return match
+		}
+		if strings.HasPrefix(match, "$${") {
+			return match[1:]
+		}
+		name := match[2 : len(match)-1]
+		val, ok := lookup(name)
+		if !ok {
+			missingErr = fmt.Errorf("config references unset environment variable %q", name)
+			return match
+		}
+		return val
+	})
+	if missingErr != nil {
+		return "", missingErr
+	}
+	return out, nil
+}
+
+func expandAny(v interface{}, lookup func(string) (string, bool)) (interface{}, error) {
+	switch x := v.(type) {
+	case string:
+		return expandEnvString(x, lookup)
+	case []interface{}:
+		out := make([]interface{}, len(x))
+		for i, item := range x {
+			expanded, err := expandAny(item, lookup)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = expanded
+		}
+		return out, nil
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(x))
+		for k, val := range x {
+			expanded, err := expandAny(val, lookup)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = expanded
+		}
+		return out, nil
+	case map[interface{}]interface{}:
+		out := make(map[interface{}]interface{}, len(x))
+		for k, val := range x {
+			expanded, err := expandAny(val, lookup)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = expanded
+		}
+		return out, nil
+	default:
+		return v, nil
+	}
+}
+
+func expandAuxEnv(a *aux, lookup func(string) (string, bool)) error {
+	strFields := []*string{
+		&a.RootDirectory,
+		&a.ListenHost,
+		&a.ListenPort,
+		&a.GRPCListenPort,
+		&a.UtilitiesURL,
+		&a.Timezone,
+		&a.Replication.CertFile,
+		&a.Replication.KeyFile,
+		&a.Replication.MasterHost,
+		&a.Replication.MasterQueryHost,
+	}
+	for i := range a.RESTAllowedOrigins {
+		strFields = append(strFields, &a.RESTAllowedOrigins[i])
+	}
+	if a.SQL != nil {
+		strFields = append(strFields,
+			&a.SQL.DSN,
+			&a.SQL.Sync.Time,
+			&a.SQL.Sync.MassiveAPIKey,
+			&a.SQL.Sync.AlpacaAPIKey,
+			&a.SQL.Sync.AlpacaAPISecret,
+			&a.SQL.Sync.OpenFIGIAPIKey,
+		)
+	}
+	for _, ptr := range strFields {
+		expanded, err := expandEnvString(*ptr, lookup)
+		if err != nil {
+			return err
+		}
+		*ptr = expanded
+	}
+	for i := range a.Triggers {
+		if a.Triggers[i].Config != nil {
+			expanded, err := expandAny(a.Triggers[i].Config, lookup)
+			if err != nil {
+				return err
+			}
+			a.Triggers[i].Config = expanded.(map[string]interface{})
+		}
+	}
+	for i := range a.BgWorkers {
+		if a.BgWorkers[i].Config != nil {
+			expanded, err := expandAny(a.BgWorkers[i].Config, lookup)
+			if err != nil {
+				return err
+			}
+			a.BgWorkers[i].Config = expanded.(map[string]interface{})
+		}
+	}
+	return nil
+}
+
 func ParseConfig(data []byte) (*MktsConfig, error) {
+	return parseConfigWithLookup(data, os.LookupEnv)
+}
+
+func parseConfigWithLookup(data []byte, lookup func(string) (string, bool)) (*MktsConfig, error) {
 	var a aux
 	if err := yaml.Unmarshal(data, &a); err != nil {
+		return nil, err
+	}
+	if err := expandAuxEnv(&a, lookup); err != nil {
 		return nil, err
 	}
 
