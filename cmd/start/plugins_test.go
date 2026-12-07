@@ -11,6 +11,7 @@ import (
 
 	"github.com/alpacahq/marketstore/v4/frontend"
 	"github.com/alpacahq/marketstore/v4/plugins/bgworker"
+	"github.com/alpacahq/marketstore/v4/utils"
 )
 
 type fakeSource struct {
@@ -64,4 +65,15 @@ func TestWatchlistAdapterRankings(t *testing.T) {
 	src.err = errors.New("disk on fire")
 	_, err = a.Rankings(frontend.WatchlistQuery{})
 	assert.False(t, errors.Is(err, frontend.ErrWatchlistInvalid) || errors.Is(err, frontend.ErrWatchlistNotFound))
+}
+
+func TestRunBgWorkers_SkipsDisabledWorker(t *testing.T) {
+	workers := RunBgWorkers([]*utils.BgWorkerSetting{
+		{
+			Module:   "/nonexistent/plugin.so",
+			Name:     "Disabled",
+			Disabled: true,
+		},
+	})
+	assert.Empty(t, workers)
 }

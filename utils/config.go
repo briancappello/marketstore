@@ -125,9 +125,10 @@ type TriggerSetting struct {
 func (r ReplicationSetting) IsReplica() bool { return r.MasterHost != "" }
 
 type BgWorkerSetting struct {
-	Module string
-	Name   string
-	Config map[string]interface{}
+	Module   string
+	Name     string
+	Disabled bool
+	Config   map[string]interface{}
 }
 
 // AttrGroupConfig defines the schema template for an attribute group.
@@ -287,7 +288,7 @@ type aux struct {
 	SQL *struct {
 		DSN  string `yaml:"dsn"`
 		Sync struct {
-			Enabled           bool     `yaml:"enabled"`
+			Enabled           string   `yaml:"enabled"`
 			Time              string   `yaml:"time"`
 			MinVendorFraction *float64 `yaml:"min_vendor_fraction"`
 			MassiveAPIKey     string   `yaml:"massive_api_key"`
@@ -303,9 +304,10 @@ type aux struct {
 		SkipOnReplica bool                   `yaml:"skip_on_replica"`
 	} `yaml:"triggers"`
 	BgWorkers []struct {
-		Module string                 `yaml:"module"`
-		Name   string                 `yaml:"name"`
-		Config map[string]interface{} `yaml:"config"`
+		Module  string                 `yaml:"module"`
+		Name    string                 `yaml:"name"`
+		Enabled string                 `yaml:"enabled"`
+		Config  map[string]interface{} `yaml:"config"`
 	} `yaml:"bgworkers"`
 	AttrGroupTypes map[string]struct {
 		Columns    map[string]string `yaml:"columns"`
@@ -313,7 +315,7 @@ type aux struct {
 	} `yaml:"attrgroup_types"`
 }
 
-var configEnvPattern = regexp.MustCompile(`\$\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+var configEnvPattern = regexp.MustCompile(`\$\$\{([A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
 
 func expandEnvString(s string, lookup func(string) (string, bool)) (string, error) {
 	if !strings.Contains(s, "$") {
@@ -327,8 +329,16 @@ func expandEnvString(s string, lookup func(string) (string, bool)) (string, erro
 		if strings.HasPrefix(match, "$${") {
 			return match[1:]
 		}
-		name := match[2 : len(match)-1]
+		sub := configEnvPattern.FindStringSubmatch(match)
+		name := sub[2]
+		hasDefault := strings.HasPrefix(match[2+len(name):], ":-")
 		val, ok := lookup(name)
+		if hasDefault {
+			if ok && val != "" {
+				return val
+			}
+			return sub[3]
+		}
 		if !ok {
 			missingErr = fmt.Errorf("config references unset environment variable %q", name)
 			return match
@@ -339,6 +349,17 @@ func expandEnvString(s string, lookup func(string) (string, bool)) (string, erro
 		return "", missingErr
 	}
 	return out, nil
+}
+
+func parseBoolFlag(field, raw string, defaultVal bool) (bool, error) {
+	if raw == "" {
+		return defaultVal, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s: invalid boolean %q: %w", field, raw, err)
+	}
+	return v, nil
 }
 
 func expandAny(v interface{}, lookup func(string) (string, bool)) (interface{}, error) {
@@ -397,14 +418,25 @@ func expandAuxEnv(a *aux, lookup func(string) (string, bool)) error {
 		strFields = append(strFields, &a.RESTAllowedOrigins[i])
 	}
 	if a.SQL != nil {
-		strFields = append(strFields,
-			&a.SQL.DSN,
-			&a.SQL.Sync.Time,
-			&a.SQL.Sync.MassiveAPIKey,
-			&a.SQL.Sync.AlpacaAPIKey,
-			&a.SQL.Sync.AlpacaAPISecret,
-			&a.SQL.Sync.OpenFIGIAPIKey,
-		)
+		for _, ptr := range []*string{&a.SQL.DSN, &a.SQL.Sync.Time, &a.SQL.Sync.Enabled} {
+			expanded, err := expandEnvString(*ptr, lookup)
+			if err != nil {
+				return err
+			}
+			*ptr = expanded
+		}
+		syncEnabled, err := parseBoolFlag("sql.sync.enabled", a.SQL.Sync.Enabled, false)
+		if err != nil {
+			return err
+		}
+		if syncEnabled {
+			strFields = append(strFields,
+				&a.SQL.Sync.MassiveAPIKey,
+				&a.SQL.Sync.AlpacaAPIKey,
+				&a.SQL.Sync.AlpacaAPISecret,
+				&a.SQL.Sync.OpenFIGIAPIKey,
+			)
+		}
 	}
 	for _, ptr := range strFields {
 		expanded, err := expandEnvString(*ptr, lookup)
@@ -423,7 +455,16 @@ func expandAuxEnv(a *aux, lookup func(string) (string, bool)) error {
 		}
 	}
 	for i := range a.BgWorkers {
-		if a.BgWorkers[i].Config != nil {
+		expandedEnabled, err := expandEnvString(a.BgWorkers[i].Enabled, lookup)
+		if err != nil {
+			return err
+		}
+		a.BgWorkers[i].Enabled = expandedEnabled
+		enabled, err := parseBoolFlag(fmt.Sprintf("bgworkers[%s].enabled", a.BgWorkers[i].Name), a.BgWorkers[i].Enabled, true)
+		if err != nil {
+			return err
+		}
+		if enabled && a.BgWorkers[i].Config != nil {
 			expanded, err := expandAny(a.BgWorkers[i].Config, lookup)
 			if err != nil {
 				return err
@@ -615,10 +656,15 @@ func parseConfigWithLookup(data []byte, lookup func(string) (string, bool)) (*Mk
 		if err := checkRemovedSQLKeys(bg.Name, bg.Config); err != nil {
 			return nil, err
 		}
+		enabled, err := parseBoolFlag(fmt.Sprintf("bgworkers[%s].enabled", bg.Name), bg.Enabled, true)
+		if err != nil {
+			return nil, err
+		}
 		bgWorkerSetting := &BgWorkerSetting{
-			Module: bg.Module,
-			Name:   bg.Name,
-			Config: bg.Config,
+			Module:   bg.Module,
+			Name:     bg.Name,
+			Disabled: !enabled,
+			Config:   bg.Config,
 		}
 		m.BgWorkers = append(m.BgWorkers, bgWorkerSetting)
 	}
@@ -797,8 +843,12 @@ func parseSQLSetting(a *aux) (*SQLSetting, error) {
 		return nil, fmt.Errorf("sql.dsn: required when the sql section is present")
 	}
 	in := a.SQL.Sync
+	syncEnabled, err := parseBoolFlag("sql.sync.enabled", in.Enabled, false)
+	if err != nil {
+		return nil, err
+	}
 	out := &SQLSetting{DSN: a.SQL.DSN, Sync: SQLSyncSetting{
-		Enabled:           in.Enabled,
+		Enabled:           syncEnabled,
 		Time:              in.Time,
 		MinVendorFraction: defaultSQLMinVendorFraction,
 		MassiveAPIKey:     in.MassiveAPIKey,
