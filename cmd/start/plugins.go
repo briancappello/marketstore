@@ -17,6 +17,10 @@ func RunBgWorkers(bgWorkers []*utils.BgWorkerSetting) []bgworker.BgWorker {
 	log.Info("InitializeBgWorkers")
 	var workers []bgworker.BgWorker
 	for _, bgWorkerSetting := range bgWorkers {
+		if bgWorkerSetting.Disabled {
+			log.Info("Skipping disabled BgWorker %s", bgWorkerSetting.Name)
+			continue
+		}
 		// bgWorkerSetting may contain sensitive data such as a password or token.
 		log.Debug("bgWorkerSetting = %v", bgWorkerSetting)
 		bgWorker := NewBgWorker(bgWorkerSetting)

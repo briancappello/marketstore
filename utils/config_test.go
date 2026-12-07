@@ -708,3 +708,166 @@ sql:
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "MISSING_PG_PASS")
 }
+
+func TestParseConfig_EnvVarDefaults(t *testing.T) {
+	t.Parallel()
+
+	lookup := func(env map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			v, ok := env[k]
+			return v, ok
+		}
+	}
+
+	yml := []byte(`
+root_directory: /tmp/x
+listen_port: 5993
+utilities_url: "${UTIL_URL:-http://127.0.0.1:8080}"
+rest_allowed_origins:
+  - "${OPT_EMPTY:-}"
+  - "$${ESCAPED:-kept}"
+`)
+	// Unset -> default
+	cfg, err := parseConfigWithLookup(yml, lookup(nil))
+	require.NoError(t, err)
+	assert.Equal(t, "http://127.0.0.1:8080", cfg.UtilitiesURL)
+	assert.Equal(t, []string{"", "${ESCAPED:-kept}"}, cfg.RESTAllowedOrigins)
+
+	// Set to empty string -> default (POSIX :- semantics)
+	cfg, err = parseConfigWithLookup(yml, lookup(map[string]string{"UTIL_URL": ""}))
+	require.NoError(t, err)
+	assert.Equal(t, "http://127.0.0.1:8080", cfg.UtilitiesURL)
+
+	// Set non-empty -> override
+	cfg, err = parseConfigWithLookup(yml, lookup(map[string]string{"UTIL_URL": "http://localhost:9000", "OPT_EMPTY": "https://app.lab"}))
+	require.NoError(t, err)
+	assert.Equal(t, "http://localhost:9000", cfg.UtilitiesURL)
+	assert.Equal(t, []string{"https://app.lab", "${ESCAPED:-kept}"}, cfg.RESTAllowedOrigins)
+}
+
+func TestParseConfig_BgWorkerEnabledToggle(t *testing.T) {
+	t.Parallel()
+
+	yml := []byte(`
+root_directory: /tmp/x
+listen_port: 5993
+bgworkers:
+  - module: streamreplay.so
+    name: DefaultEnabled
+  - module: a.so
+    name: ExplicitTrue
+    enabled: true
+  - module: b.so
+    name: ExplicitFalse
+    enabled: false
+    config:
+      api_key: "${UNSET_SECRET}"
+  - module: massive.so
+    name: EnvControlled
+    enabled: "${MASSIVE_ENABLED:-false}"
+    config:
+      api_key: "${MASSIVE_API_KEY}"
+`)
+	// EnvControlled disabled -> succeeds without MASSIVE_API_KEY and sets Disabled=true.
+	cfg, err := parseConfigWithLookup(yml, func(string) (string, bool) { return "", false })
+	require.NoError(t, err)
+	require.Len(t, cfg.BgWorkers, 4)
+	assert.False(t, cfg.BgWorkers[0].Disabled)
+	assert.False(t, cfg.BgWorkers[1].Disabled)
+	assert.True(t, cfg.BgWorkers[2].Disabled)
+	assert.True(t, cfg.BgWorkers[3].Disabled)
+
+	// EnvControlled enabled without MASSIVE_API_KEY -> fails on unset secret.
+	_, err = parseConfigWithLookup(yml, func(k string) (string, bool) {
+		if k == "MASSIVE_ENABLED" {
+			return "true", true
+		}
+		return "", false
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "MASSIVE_API_KEY")
+
+	// EnvControlled enabled with MASSIVE_API_KEY -> enabled and expanded.
+	cfg, err = parseConfigWithLookup(yml, func(k string) (string, bool) {
+		switch k {
+		case "MASSIVE_ENABLED":
+			return "true", true
+		case "MASSIVE_API_KEY":
+			return "live-key", true
+		default:
+			return "", false
+		}
+	})
+	require.NoError(t, err)
+	assert.False(t, cfg.BgWorkers[3].Disabled)
+	assert.Equal(t, "live-key", cfg.BgWorkers[3].Config["api_key"])
+
+	// Invalid boolean fails clearly.
+	_, err = parseConfigWithLookup([]byte(`
+root_directory: /tmp/x
+listen_port: 5993
+bgworkers:
+  - module: m.so
+    name: BadBool
+    enabled: "notabool"
+`), func(string) (string, bool) { return "", false })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bgworkers[BadBool].enabled")
+}
+
+func TestParseConfig_SQLSyncEnabledToggle(t *testing.T) {
+	t.Parallel()
+
+	yml := []byte(`
+root_directory: /tmp/x
+listen_port: 5993
+sql:
+  dsn: "postgres://u:p@db:5432/fin"
+  sync:
+    enabled: "${SYNC_ENABLED:-false}"
+    massive_api_key: "${MASSIVE_API_KEY}"
+    alpaca_api_key: "${ALPACA_API_KEY}"
+    alpaca_api_secret: "${ALPACA_API_SECRET}"
+    openfigi_api_key: "${OPENFIGI_API_KEY:-}"
+`)
+	// Disabled by default -> vendor API keys are not required.
+	cfg, err := parseConfigWithLookup(yml, func(string) (string, bool) { return "", false })
+	require.NoError(t, err)
+	require.NotNil(t, cfg.SQL)
+	assert.False(t, cfg.SQL.Sync.Enabled)
+
+	// Enabled without alpaca key -> error.
+	_, err = parseConfigWithLookup(yml, func(k string) (string, bool) {
+		if k == "SYNC_ENABLED" {
+			return "true", true
+		}
+		return "", false
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "MASSIVE_API_KEY")
+
+	// Enabled with required keys (optional OPENFIGI_API_KEY omitted) -> succeeds.
+	cfg, err = parseConfigWithLookup(yml, func(k string) (string, bool) {
+		return map[string]string{
+			"SYNC_ENABLED":      "true",
+			"MASSIVE_API_KEY":   "m",
+			"ALPACA_API_KEY":    "a",
+			"ALPACA_API_SECRET": "s",
+		}[k], k == "SYNC_ENABLED" || k == "MASSIVE_API_KEY" || k == "ALPACA_API_KEY" || k == "ALPACA_API_SECRET"
+	})
+	require.NoError(t, err)
+	assert.True(t, cfg.SQL.Sync.Enabled)
+	assert.Equal(t, "", cfg.SQL.Sync.OpenFIGIAPIKey)
+
+	// Invalid boolean fails clearly.
+	_, err = parseConfigWithLookup([]byte(`
+root_directory: /tmp/x
+listen_port: 5993
+sql:
+  dsn: "postgres://u:p@db:5432/fin"
+  sync:
+    enabled: "maybe"
+`), func(string) (string, bool) { return "", false })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "sql.sync.enabled")
+}
