@@ -96,7 +96,7 @@ Configured via `.golangci.yml` (`golangci-lint` v2), `tools/archlint` (`go/analy
 | `models/` | Data models (Bar, Trade, Quote) |
 | `uda/` | User-defined aggregates (avg, count, gap, max, min, adjust) |
 | `plugins/` | Plugin interfaces (trigger + bgworker) |
-| `contrib/` | 15 contributed plugins (feeders + triggers), built as Go .so |
+| `contrib/` | Contributed plugins (`massive`, `ondiskagg`, `stream`, `streamreplay`, `watchlist`) built as Go `.so`, plus `calendar`/`candler` helpers |
 | `proto/` | Protobuf definitions (marketstore.proto, replication.proto) |
 | `replication/` | Master-replica replication via gRPC streaming |
 | `internal/di/` | Dependency injection container |

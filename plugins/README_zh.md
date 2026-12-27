@@ -24,8 +24,9 @@ triggers:
 "on"值与文件路径匹配以决定是否触发触发器。它可以包含通配符"*"。目前，触发器仅在运行状态下触发。WAL重放时的触发器可能在以后添加。
 
 ### 包含的插件
-* [磁盘聚合](https://github.com/alpacahq/marketstore/tree/master/contrib/ondiskagg) - 在底层时间框架写入时更新下采样数据。
-* [流式传输](https://github.com/alpacahq/marketstore/tree/master/contrib/stream) - 通过MarketStore的流式接口推送数据。
+* [磁盘聚合](../contrib/ondiskagg) - 在底层时间框架写入时更新下采样数据。
+* [流式传输](../contrib/stream) - 通过MarketStore的流式接口推送数据。
+* [自选列表](../contrib/watchlist) - 在写入时评估标的筛选与自选排行。
 
 ## 后台工作器（BgWorker）
 作为独立进程在后台运行的小型应用程序，可以对数据库执行tick数据事务。bgworker接口必须实现以下函数：
@@ -44,5 +45,5 @@ bgworkers:
 ```
 
 ### 包含的插件
-* [GDAXFeeder](https://github.com/alpacahq/marketstore/tree/master/contrib/gdaxfeeder) - 从GDAX公共API获取加密货币的历史价格数据。
-* [Polygon](https://github.com/alpacahq/marketstore/tree/master/contrib/polygon) - 从[Polygon的API](https://polygon.io/)获取美国股票的历史价格数据。 
+* [Massive](../contrib/massive) - 接入实时 WebSocket 行情、REST 历史回补与平文件数据。
+* [StreamReplay](../contrib/streamreplay) - 回放已存储的行情数据流。
