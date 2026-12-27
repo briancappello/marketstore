@@ -273,7 +273,10 @@ func executeStart(cmd *cobra.Command, _ []string) error {
 
 	// Use an explicit http.Server so we can call Shutdown() during
 	// graceful stop instead of abruptly killing connections.
-	httpServer := &http.Server{Addr: config.ListenURL}
+	httpServer := &http.Server{
+		Addr:              config.ListenURL,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 
 	// shutdownDone is closed once the signal handler has run the graceful
 	// sequence to completion, including the final WAL flush.

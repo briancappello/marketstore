@@ -207,7 +207,7 @@ func GetElementType(datum interface{}) EnumElementType {
 	value := reflect.ValueOf(datum)
 	kind := value.Kind()
 	switch kind {
-	case reflect.Array, reflect.Chan, reflect.Map, reflect.Ptr, reflect.Slice:
+	case reflect.Array, reflect.Chan, reflect.Map, reflect.Pointer, reflect.Slice:
 		kind = reflect.TypeOf(datum).Elem().Kind()
 	default:
 		// pass

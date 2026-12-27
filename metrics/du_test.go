@@ -2,6 +2,7 @@ package metrics_test
 
 import (
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,16 +12,24 @@ import (
 )
 
 type mockMetricsSetter struct {
+	mu    sync.Mutex
 	value float64
 }
 
 func (m *mockMetricsSetter) Set(v float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.value = v
+}
+
+func (m *mockMetricsSetter) get() float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.value
 }
 
 type testCase struct {
 	setFilesFunc func(tt testCase, rootDir string) error
-	expMetric    float64
 }
 
 func TestStartDiskUsageMonitor(t *testing.T) {
@@ -38,7 +47,6 @@ func TestStartDiskUsageMonitor(t *testing.T) {
 				assert.Nil(t, writeBuffer(fp, 300))
 				return nil
 			},
-			expMetric: 4096, // it depends on the block size of the disk that this test runs
 		},
 	}
 	for name := range tests {
@@ -56,7 +64,9 @@ func TestStartDiskUsageMonitor(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 
 			// --- then ---
-			assert.Equal(t, tt.expMetric, m.value)
+			got := m.get()
+			assert.Greater(t, got, float64(0))
+			assert.Less(t, got, float64(1024*256))
 		})
 	}
 }

@@ -27,7 +27,6 @@ type testServer struct {
 	// stopReading, when closed, makes the server stop reading and close the
 	// socket, forcing the client's next write to fail.
 	stopReading chan struct{}
-	stopOnce    sync.Once
 }
 
 var testUpgrader = websocket.Upgrader{}

@@ -129,7 +129,7 @@ func ParseSession(name string) (s Session, ok bool, err error) {
 	}
 	s, err = calendar.ParseSession(name)
 	if err != nil {
-		return 0, false, fmt.Errorf("%w: %v", ErrInvalidSession, err)
+		return 0, false, fmt.Errorf("%w: %w", ErrInvalidSession, err)
 	}
 	return s, true, nil
 }

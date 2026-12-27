@@ -178,7 +178,7 @@ func main() {
 			log.Error("[massive] failed to connect to gRPC server: %v", err)
 			os.Exit(1)
 		}
-		defer rpcWriter.Close()
+		defer func() { _ = rpcWriter.Close() }()
 		writer = rpcWriter
 
 		// Still load config for defaults (symbols, api_key, etc.)
@@ -268,7 +268,7 @@ func main() {
 		case "trades":
 			runBackfill(ctx, "trades", symbolInfos, configStart, end, func(symInfo massiveconfig.SymbolInfo, effectiveStart time.Time, writerWP *worker.Pool) {
 				if err := rest.Trades(ctx, client, symInfo.Symbol, effectiveStart, end, batchSize, writerWP, writer); err != nil {
-					if err == context.Canceled {
+					if errors.Is(err, context.Canceled) {
 						return
 					}
 					if errors.Is(err, api.ErrAuthFailed) {
@@ -282,7 +282,7 @@ func main() {
 		case "quotes":
 			runBackfill(ctx, "quotes", symbolInfos, configStart, end, func(symInfo massiveconfig.SymbolInfo, effectiveStart time.Time, writerWP *worker.Pool) {
 				if err := rest.Quotes(ctx, client, symInfo.Symbol, effectiveStart, end, batchSize, writerWP, writer); err != nil {
-					if err == context.Canceled {
+					if errors.Is(err, context.Canceled) {
 						return
 					}
 					if errors.Is(err, api.ErrAuthFailed) {
@@ -298,7 +298,7 @@ func main() {
 			timeframe := key
 			runBackfill(ctx, timeframe+" bars", symbolInfos, configStart, end, func(symInfo massiveconfig.SymbolInfo, effectiveStart time.Time, writerWP *worker.Pool) {
 				if err := rest.Bars(ctx, client, symInfo.Symbol, timeframe, effectiveStart, end, batchSize, writerWP, writer); err != nil {
-					if err == context.Canceled {
+					if errors.Is(err, context.Canceled) {
 						return
 					}
 					if errors.Is(err, api.ErrAuthFailed) {

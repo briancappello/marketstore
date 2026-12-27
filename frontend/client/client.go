@@ -157,13 +157,18 @@ func (cl *Client) Subscribe(
 	u.Scheme = "ws"
 
 	conn, resp, err := websocket.DefaultDialer.Dial(u.String(), nil)
-	defer func(Body goio.ReadCloser) {
-		if err2 := Body.Close(); err2 != nil {
-			log.Error("failed to close websocket response body:" + err2.Error())
-		}
-	}(resp.Body)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return nil, err
+	}
+	if resp != nil && resp.Body != nil {
+		defer func(body goio.ReadCloser) {
+			if err2 := body.Close(); err2 != nil {
+				log.Error("failed to close websocket response body:" + err2.Error())
+			}
+		}(resp.Body)
 	}
 
 	buf, err := msgpack.Marshal(stream.SubscribeMessage{Action: "subscribe", TBKs: streams})

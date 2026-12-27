@@ -130,7 +130,7 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "repair: %v\n", err)
 		return 1
 	}
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	started := time.Now()
 	rw := &repair.Rewriter{
