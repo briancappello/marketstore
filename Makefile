@@ -95,7 +95,7 @@ arch-test: ## Run whole-program AST architecture ratchets and tools/archlint ana
 # internal/di) continuously verified under -race.
 test-race:
 	@pkgs=$$(go list ./... | grep -v '/contrib/stream/shelf$$'); \
-	GOFLAGS="$(GOFLAGS)" go test -race -p 2 -count=1 $$pkgs
+	GOFLAGS="$(GOFLAGS)" go test -race -short -p 2 -count=1 $$pkgs
 
 review-metrics: ## Emit deterministic JSON guardrail & anti-bypass scorecard for reviewing agents (pass REVIEW_METRICS_ARGS=--markdown)
 	@python3 scripts/review-metrics.py $(REVIEW_METRICS_ARGS)

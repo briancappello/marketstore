@@ -41,6 +41,7 @@ func diskUsage(path string) int64 {
 				if !ok {
 					log.Error("failed to get Stat_t for the file", filepath)
 				}
+				//nolint:unconvert // stat.Blksize is int32 on arm64 and int64 on amd64
 				du := int64(stat.Blksize>>bitsToBytesShift) * stat.Blocks // >>3 = convert bits to bytes
 				totalSize += du
 			}

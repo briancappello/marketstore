@@ -38,12 +38,12 @@ func main() {}
 	_, err = file.WriteString(code)
 	assert.Nil(t, err)
 	assert.Nil(t, file.Close())
-	cmd := exec.Command("go",
-		"build",
-		"-buildmode=plugin",
-		"-o",
-		soFilePath,
-		testFilePath)
+	args := []string{"build", "-buildmode=plugin"}
+	if raceDetectorEnabled {
+		args = append(args, "-race")
+	}
+	args = append(args, "-o", soFilePath, testFilePath)
+	cmd := exec.Command("go", args...)
 
 	if err := cmd.Run(); err != nil {
 		t.Log(err)

@@ -31,7 +31,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: golangci/golangci-lint-action@v7
+      - uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           install-only: true
@@ -60,8 +60,8 @@ jobs:
       - name: Run race-checked unit tests
         run: make test-race
 
-      - name: Run legacy shelf tests (non-race)
-        run: go test -count=1 ./contrib/stream/shelf/...
+      - name: Run full replication integration and legacy shelf tests (non-race)
+        run: GOFLAGS="-tags=netgo -trimpath" go test -count=1 ./replication/... ./contrib/stream/shelf/...
 
   refdata-postgres:
     name: Reference Data (PostgreSQL)
