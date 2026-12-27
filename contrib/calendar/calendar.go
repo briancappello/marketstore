@@ -87,7 +87,12 @@ func New(calendarJSONStr string) *Calendar {
 		t, _ := time.Parse("2006-01-02", dateString)
 		cal.days[julianDate(t)] = EarlyClose
 	}
-	cal.tz, _ = time.LoadLocation(cmap.Timezone)
+	tz, err := time.LoadLocation(cmap.Timezone)
+	if err != nil {
+		log.Error("failed to load calendar timezone %q: %v", cmap.Timezone, err)
+		return nil
+	}
+	cal.tz = tz
 	cal.openTime = ParseTime(cmap.OpenTime)
 	cal.regularOpen = Time{9, 30, 0}
 	if cmap.RegularOpenTime != "" {

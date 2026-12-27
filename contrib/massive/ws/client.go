@@ -325,10 +325,16 @@ func (c *Client) Connect() error {
 	// Dial.
 	conn, resp, err := websocket.DefaultDialer.Dial(c.url, nil)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return fmt.Errorf("dial %s: %w", c.url, err)
 	}
-	if resp.StatusCode != 101 {
-		conn.Close()
+	if resp != nil && resp.Body != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if resp != nil && resp.StatusCode != 101 {
+		_ = conn.Close()
 		return fmt.Errorf("server returned HTTP %d, expected 101", resp.StatusCode)
 	}
 

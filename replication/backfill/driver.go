@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/alpacahq/marketstore/v4/contrib/massive/worker"
 	"github.com/alpacahq/marketstore/v4/utils/log"
+	"github.com/alpacahq/marketstore/v4/utils/pool"
 )
 
 // Driver reconciles the whole bucket set against the master.
@@ -260,7 +260,7 @@ func (d *Driver) Reconcile(ctx context.Context, now int64) error {
 		}
 	}()
 
-	wp := worker.NewWorkerPool(ctx, d.parallelism)
+	wp := pool.NewFuncPool(ctx, d.parallelism)
 	for _, tbk := range tbks {
 		tbk := tbk
 		// Variable-length (tick) buckets are excluded from backfill: their

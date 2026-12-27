@@ -186,7 +186,11 @@ func main() {
 	if pprofAddr != "" {
 		go func() {
 			log.Info("[flatfiles] pprof server listening on %s", pprofAddr)
-			if err := http.ListenAndServe(pprofAddr, nil); err != nil {
+			srv := &http.Server{
+				Addr:              pprofAddr,
+				ReadHeaderTimeout: 10 * time.Second,
+			}
+			if err := srv.ListenAndServe(); err != nil {
 				log.Error("[flatfiles] pprof server failed: %v", err)
 			}
 		}()
@@ -232,7 +236,7 @@ func main() {
 			log.Error("[flatfiles] failed to connect to gRPC server: %v", err)
 			os.Exit(1)
 		}
-		defer rpcWriter.Close()
+		defer func() { _ = rpcWriter.Close() }()
 		w = rpcWriter
 		massiveConfig = loadConfigOnly()
 	}

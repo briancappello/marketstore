@@ -116,9 +116,7 @@ func (wf *WALFileType) Replay(dryRun bool) error {
 		case STATUS:
 			// Read the status - note that this message should only be at the file beginning
 			_, _, _, err := wal.ReadStatus(wf.FilePtr)
-			if continueRead = fullRead(err); !continueRead {
-				break // Break out of switch
-			}
+			continueRead = fullRead(err)
 		default:
 			log.Warn("Unknown meessage id %d", msgID)
 		}

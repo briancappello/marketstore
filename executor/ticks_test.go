@@ -12,7 +12,8 @@ import (
 )
 
 func TestTimeToIntervals(t *testing.T) {
-	t.Parallel()
+	prevTZ := utils.InstanceConfig.Timezone
+	t.Cleanup(func() { utils.InstanceConfig.Timezone = prevTZ })
 
 	t2 := time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC)
 	index := io.TimeToIndex(t2, time.Minute)

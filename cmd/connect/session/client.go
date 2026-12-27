@@ -102,7 +102,7 @@ func (c *Client) Read() error {
 	if err != nil {
 		return err
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	// Print connection information.
 	c.apiClient.PrintConnectInfo()

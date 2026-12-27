@@ -392,7 +392,7 @@ type streamTopic struct {
 // (trades/quotes under dynamic_ticks) connect empty and are driven at runtime
 // by the control loop.
 func (mf *MassiveFetcher) startStreaming() {
-	feed := ws.Feed(ws.RealTime)
+	feed := ws.RealTime
 	if mf.config.WSServer != "" {
 		feed = ws.Feed(mf.config.WSServer)
 	}
@@ -1496,7 +1496,7 @@ func (mf *MassiveFetcher) restBackfillCurrentDay(
 			apiWP.Do(func() {
 				if err := rest.Bars(mf.ctx, httpClient, currentSym, currentKey,
 					apiFrom, apiTo, batchSize, writerWP, nil); err != nil {
-					if err == context.Canceled {
+					if errors.Is(err, context.Canceled) {
 						return
 					}
 					if errors.Is(err, api.ErrAuthFailed) {
@@ -1568,7 +1568,7 @@ func (mf *MassiveFetcher) backfillForward(
 
 	err := mf.executeBackfill(httpClient, writerWP, symbol, dataType, forwardStart, end, batchSize)
 	if err != nil {
-		if err == context.Canceled {
+		if errors.Is(err, context.Canceled) {
 			return
 		}
 		if errors.Is(err, api.ErrAuthFailed) {
@@ -1630,7 +1630,7 @@ func (mf *MassiveFetcher) backfillBackward(
 
 	err := mf.executeBackfill(httpClient, writerWP, symbol, dataType, effectiveStart, backwardEnd, batchSize)
 	if err != nil {
-		if err == context.Canceled {
+		if errors.Is(err, context.Canceled) {
 			return
 		}
 		if errors.Is(err, api.ErrAuthFailed) {
@@ -1730,49 +1730,6 @@ func findLastTimestamp(tbk *io.TimeBucketKey) time.Time {
 // we use a small fixed window: if the last tick is within this duration of
 // the session close, we consider the data complete.
 const tickTolerance = 1 * time.Minute
-
-// backfillDecision contains the result of determineBackfillStart.
-type backfillDecision struct {
-	start time.Time // When to start backfilling from
-	skip  bool      // If true, skip backfilling entirely
-}
-
-// determineBackfillStart checks for existing data and returns the appropriate
-// start time for backfill. This is the fallback path used when sync queries
-// are not configured (static symbols without a database).
-//
-// The dataType parameter is used to determine whether the data is "up to date":
-//   - For bar timeframes (e.g., "1Min", "1D"), the last bar in a session starts
-//     one period before close, so a small gap between lastTS and end is expected.
-//   - For tick data ("trades", "quotes"), there is no fixed period; a 1-minute
-//     tolerance is used instead.
-//
-// Logic:
-//   - No data exists: backfill from effectiveStart.
-//   - Data exists and up to date: skip.
-//   - Data exists but behind: backfill from lastTS + 1ns.
-func (mf *MassiveFetcher) determineBackfillStart(
-	tbk *io.TimeBucketKey,
-	effectiveStart, end time.Time,
-	dataType string,
-) backfillDecision {
-	lastTS := findLastTimestamp(tbk)
-
-	var start time.Time
-	if lastTS.IsZero() {
-		// No data on disk: backfill from the effective start.
-		start = effectiveStart
-	} else {
-		// Data exists: resume from just after the last written timestamp.
-		start = lastTS.Add(time.Nanosecond)
-	}
-
-	if isUpToDate(lastTS, effectiveStart, end, dataType, calendar.Nasdaq.Tz()) {
-		return backfillDecision{start: start, skip: true}
-	}
-
-	return backfillDecision{start: start, skip: false}
-}
 
 // isUpToDate determines whether existing data is sufficiently current that
 // backfill can be skipped. This is a pure function with no database

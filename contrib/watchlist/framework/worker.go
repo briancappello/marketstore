@@ -381,11 +381,11 @@ func (w *WatchlistWorker) Rankings(q bgworker.WatchlistQuery) (bgworker.Watchlis
 func classify(err error) error {
 	switch {
 	case errors.Is(err, ErrUnknownList):
-		return fmt.Errorf("%w: %v", bgworker.ErrWatchlistNotFound, err)
+		return fmt.Errorf("%w: %w", bgworker.ErrWatchlistNotFound, err)
 	case errors.Is(err, session.ErrNotTradingDay), errors.Is(err, session.ErrSessionNotStarted),
 		errors.Is(err, session.ErrInvalidSession), errors.Is(err, session.ErrInvalidAsOf),
 		errors.Is(err, session.ErrNotInSession):
-		return fmt.Errorf("%w: %v", bgworker.ErrWatchlistInvalid, err)
+		return fmt.Errorf("%w: %w", bgworker.ErrWatchlistInvalid, err)
 	default:
 		return err
 	}

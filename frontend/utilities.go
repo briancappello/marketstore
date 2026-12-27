@@ -67,7 +67,11 @@ func (uah *UtilityAPIHandlers) Handle(url string) error {
 	http.Handle("/pprof/threadcreate", pprof.Handler("threadcreate"))
 	http.Handle("/pprof/block", pprof.Handler("block"))
 
-	return http.ListenAndServe(url, nil)
+	srv := &http.Server{
+		Addr:              url,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return srv.ListenAndServe()
 }
 
 func (uah *UtilityAPIHandlers) heartbeat(rw http.ResponseWriter, _ *http.Request) {

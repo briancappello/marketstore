@@ -93,6 +93,7 @@ func TestTheUniverseIsOpenListingsOfSecuritiesInTheUniverse(t *testing.T) {
 		require.NoError(t, rows.Scan(&s))
 		tickers = append(tickers, s)
 	}
+	require.NoError(t, rows.Err())
 	assert.Equal(t, []string{"AAA"}, tickers)
 }
 

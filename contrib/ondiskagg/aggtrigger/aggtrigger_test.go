@@ -48,7 +48,6 @@ func TestNew(t *testing.T) {
 }
 
 func TestAgg(t *testing.T) {
-	t.Parallel()
 	epoch := []int64{
 		time.Date(2017, 12, 15, 10, 3, 0, 0, time.UTC).Unix(),
 		time.Date(2017, 12, 15, 10, 4, 0, 0, time.UTC).Unix(),
@@ -114,7 +113,6 @@ func TestAgg(t *testing.T) {
 }
 
 func TestFireBars(t *testing.T) {
-	t.Parallel()
 	// We assume WriteCSM here is synchronous by not running
 	// background writer
 	utils.InstanceConfig.Timezone, _ = time.LoadLocation("America/New_York")

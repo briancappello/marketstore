@@ -1,0 +1,152 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errcheck
+    - errorlint
+    - forbidigo
+    - misspell
+    - nolintlint
+    - rowserrcheck
+    - sqlclosecheck
+    - unconvert
+  settings:
+    depguard:
+      rules:
+        core-no-contrib:
+          files:
+            - "$all"
+            - "!**/contrib/**"
+            - "!**/cmd/**"
+            - "!**/sqlparser/**"
+            - "!**/tools/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/alpacahq/marketstore/v4/contrib"
+              desc: "Core MarketStore packages must never import contrib/ plugins; plugins depend inward on core contracts."
+        no-jsoniter:
+          files:
+            - "$all"
+          deny:
+            - pkg: "github.com/json-iterator/go"
+              desc: "jsoniter is banned (unsafe reflect2 crashes under modern Go); use encoding/json or utils/wscodec."
+            - pkg: "github.com/modern-go/reflect2"
+              desc: "modern-go/reflect2 is banned; use stdlib reflect/encoding/json."
+        no-pkg-errors-in-modern:
+          files:
+            - "**/refdata/**"
+            - "**/corpaction/**"
+            - "**/contrib/massive/**"
+            - "**/contrib/watchlist/**"
+            - "**/frontend/**"
+            - "**/utils/agg/**"
+            - "**/utils/wscodec/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/pkg/errors"
+              desc: "Use stdlib fmt.Errorf with %w instead of legacy github.com/pkg/errors (see AGENTS.md)."
+        massive-subscription-no-ws:
+          files:
+            - "**/contrib/massive/subscription/**"
+          deny:
+            - pkg: "github.com/alpacahq/marketstore/v4/contrib/massive/ws"
+              desc: "contrib/massive/subscription must not import contrib/massive/ws (keeps ws client out of the trigger dependency graph)."
+        storage-no-frontend-or-refdata:
+          files:
+            - "**/catalog/**"
+            - "**/executor/**"
+            - "**/planner/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/alpacahq/marketstore/v4/frontend"
+              desc: "Core storage engine (catalog/planner/executor) must stay decoupled from frontend."
+            - pkg: "github.com/alpacahq/marketstore/v4/refdata"
+              desc: "Core storage engine (catalog/planner/executor) must stay decoupled from refdata."
+            - pkg: "github.com/alpacahq/marketstore/v4/cmd"
+              desc: "Core storage engine must never import cmd/."
+        no-sql-outside-refdata:
+          files:
+            - "$all"
+            - "!**/refdata/**"
+            - "!**/internal/di/refdata.go"
+            - "!**/cmd/tool/refdata/**"
+            - "!$test"
+          deny:
+            - pkg: "database/sql"
+              desc: "SQL persistence belongs strictly inside refdata/."
+            - pkg: "github.com/jackc/pgx/v5"
+              desc: "PostgreSQL pool/driver usage belongs strictly inside refdata/."
+            - pkg: "github.com/pressly/goose/v3"
+              desc: "SQL schema migrations belong strictly inside refdata/."
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (io.Closer).Close
+        - (*database/sql.DB).Close
+        - (*database/sql.Rows).Close
+        - (*os.File).Close
+        - (net.Conn).Close
+        - (*google.golang.org/grpc.ClientConn).Close
+        - (*github.com/jackc/pgx/v5.Conn).Close
+        - (*github.com/gorilla/websocket.Conn).Close
+        - (*github.com/gorilla/websocket.Conn).SetReadDeadline
+        - (*github.com/gorilla/websocket.Conn).SetWriteDeadline
+        - (*github.com/gorilla/websocket.Conn).WriteMessage
+        - os.Remove
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^http\.(Get|Post|PostForm|Head|ListenAndServe|ListenAndServeTLS)$'
+          msg: "Use an explicit http.Client/http.Server with timeouts and context instead of net/http globals."
+        - pattern: '^http\.(DefaultClient|DefaultTransport)$'
+          msg: "Use an explicitly configured http.Client/http.Transport with timeouts instead of net/http globals."
+        - pattern: '^fmt\.Print(f|ln)?$'
+          msg: "Use github.com/alpacahq/marketstore/v4/utils/log instead of fmt.Print* outside CLI packages."
+    nolintlint:
+      allow-unused: true
+      require-specific: true
+      require-explanation: true
+    staticcheck:
+      checks:
+        - "all"
+        - "-QF*"
+        - "-ST*"
+        - "-SA1019"
+  exclusions:
+    generated: lax
+    paths:
+      - '^sqlparser/parser/'
+      - '^sqlparser/sqlparsetree_old\.go$'
+      - '^sqlparser/visitorcodegenerated\.go$'
+      - '^proto/.*\.pb\.go$'
+      - '^data/'
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - errorlint
+          - forbidigo
+          - bodyclose
+          - nolintlint
+          - staticcheck
+      - path: (^cmd/|/cmd/)
+        linters:
+          - forbidigo
+        text: '^use of `fmt\.Print'
+      - path: ^sqlparser/
+        linters:
+          - errcheck
+          - forbidigo
+          - unused
+      - linters:
+          - nolintlint
+        text: 'should be written without leading space'
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

@@ -21,7 +21,7 @@ func Serialize(buffer []byte, datum interface{}) ([]byte, error) {
 	value := reflect.ValueOf(datum)
 	var err error
 	switch value.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Ptr, reflect.UnsafePointer:
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Pointer, reflect.UnsafePointer:
 		return buffer, fmt.Errorf("Serialize: Type %s is not serializable", value.Kind().String())
 	case reflect.String:
 		datumStr, ok := datum.(string)

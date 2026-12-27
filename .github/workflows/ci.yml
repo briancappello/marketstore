@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOLANGCI_LINT_VERSION: v2.15.0
+
+jobs:
+  lint-and-arch:
+    name: Lint & Architecture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          install-only: true
+
+      - name: Run golangci-lint, archlint, and archtest
+        run: make lint
+
+      - name: Emit review-metrics scorecard
+        run: make review-metrics REVIEW_METRICS_ARGS="--markdown --fail-on-findings"
+
+  build-and-test:
+    name: Build, Plugins & Race Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build marketstore binary and active plugins
+        run: make build
+
+      - name: Run race-checked unit tests
+        run: make test-race
+
+      - name: Run full replication integration and legacy shelf tests (non-race)
+        run: GOFLAGS="-tags=netgo -trimpath" go test -count=1 ./replication/... ./contrib/stream/shelf/...
+
+  refdata-postgres:
+    name: Reference Data (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run refdata tests against PostgreSQL (fail-closed)
+        env:
+          REFDATA_TEST_DSN: postgres://postgres:testpassword@127.0.0.1:5432/postgres?sslmode=disable
+        run: make refdata-test

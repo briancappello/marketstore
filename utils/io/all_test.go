@@ -218,9 +218,11 @@ func TestTimeBucketInfo(t *testing.T) {
 }
 
 func TestIndexAndOffset(t *testing.T) {
-	t.Parallel()
 	recSize := int32(28)
-	loc, _ := time.LoadLocation("America/New_York")
+	loc, err := time.LoadLocation("America/New_York")
+	assert.Nil(t, err)
+	prevTZ := utils.InstanceConfig.Timezone
+	t.Cleanup(func() { utils.InstanceConfig.Timezone = prevTZ })
 	utils.InstanceConfig.Timezone = loc
 
 	// check the 1Min interval
