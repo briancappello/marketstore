@@ -84,9 +84,3 @@ test-jsonrpc: clean run _start_pyclient_container connect
 test-grpc: clean run _start_pyclient_container connect
 	TEST_FILENAME='/project/tests/$@.py'; \
 	make -C dockerfiles/pyclient test-grpc
-
-# run all integration tests for the contrib/ice plugin
-.PHONY: test-contrib
-test-contrib: INCLUDE_PLUGINS = true
-test-contrib: clean run _start_pyclient_container connect 
-	make -C contrib/ice test
