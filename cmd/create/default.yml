@@ -36,14 +36,15 @@ wal_rotate_interval: 5
 # ----------------------------------------
 #
 # bgworkers:
-#   - module: gdaxfeeder.so
-#     name: GdaxFetcher
+#   - module: massive.so
+#     name: Massive
 #     config:
-#       query_start: "2017-09-01 00:00"
-#   - module: bitmexfeeder.so
-#     name: BitmexFeeder
-#     config:
-#       query_start: "2017-01-01 00:00"
+#       api_key: "${MASSIVE_API_KEY}"
+#       base_url: "https://api.massive.com"
+#       ws_server: "wss://socket.massive.com"
+#       data_types:
+#         - bars
 #       symbols:
-#         - .XBT
-#       base_timeframe: "5Min"
+#         - AAPL
+#         - SPY
+#       query_start: "2024-01-01"

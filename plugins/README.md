@@ -23,8 +23,9 @@ triggers:
 The "on" value is matched with the file path to decide whether the trigger is fired or not. It can contain wildcard character "*". As of now, trigger fires only on the running state. Trigger on WAL replay may be added later.
 
 ### Included
-* [On-disk-aggregation](https://github.com/alpacahq/marketstore/tree/master/contrib/ondiskagg) - updates the downsample data upon the writes on the underlying timeframe.
-* [Streaming](https://github.com/alpacahq/marketstore/tree/master/contrib/stream) - pushes data through MarketStore's streaming interface.
+* [On-disk-aggregation](../contrib/ondiskagg) - updates the downsample data upon the writes on the underlying timeframe.
+* [Streaming](../contrib/stream) - pushes data through MarketStore's streaming interface.
+* [Watchlist](../contrib/watchlist) - evaluates curation and watchlist ranking on incoming writes.
 
 
 ## BgWorker
@@ -46,6 +47,5 @@ bgworkers:
 ```
 
 ### Included
-* [GDAXFeeder](https://github.com/alpacahq/marketstore/tree/master/contrib/gdaxfeeder) - fetches historical price data of cryptocurrencies from GDAX public API.
-* [Polygon](https://github.com/alpacahq/marketstore/tree/master/contrib/polygon) - fetches historical
-price data of US stocks from [Polygon's API](https://polygon.io/).
+* [Massive](../contrib/massive) - ingests real-time WebSocket data, REST backfills, and flat files.
+* [StreamReplay](../contrib/streamreplay) - replays stored market data streams.

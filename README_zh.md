@@ -10,7 +10,7 @@ MarketStore是一个专为金融时间序列数据优化的数据库服务器。
 
 它从零开始设计，旨在解决处理大量金融市场数据的可扩展性问题，这些数据用于算法交易回测、图表绘制和分析跨越多年的价格历史，粒度可精确到所有美国股票或爆炸性增长的加密货币空间的tick级别。如果您正在为管理大量HDF5文件而苦恼，这是解决您问题的完美方案。
 
-基本安装包含所有必需组件 - 您可以通过简单的[插件](#插件)配置开始从[GDAX](https://docs.gdax.com/#get-historic-rates)拉取加密货币价格数据并将其写入数据库。
+MarketStore 提供 Go [插件](#插件)架构，内置了行情数据接入（`massive`）、磁盘聚合（`ondiskagg`）、WebSocket 流式推送（`stream`）、自选列表（`watchlist`）与流回放（`streamreplay`）等插件。
 
 MarketStore使您能够通过网络查询DataFrame内容，延迟与从磁盘读取本地HDF5文件一样低，向末尾追加新数据的速度比DataFrame快两个数量级。这是因为存储格式针对数据类型和用例以及现代文件系统/硬件特性进行了优化。
 
@@ -279,11 +279,8 @@ Go插件架构在linux上的Go1.10+上效果最佳。有关插件的更多信息
 ### 流式传输
 您可以通过WebSocket流式传输功能接收实时K线更新。数据库服务器在`/ws`上接受WebSocket连接，我们构建了一个推送数据的插件。查看[包](./contrib/stream/)了解更多详情。
 
-### GDAX数据源
-包含所有必需组件，因此您可以在安装MarketStore后立即开始从[GDAX](https://docs.gdax.com/#get-historic-rates)拉取加密货币价格数据。然后您可以通过网络查询DataFrame内容，延迟与从磁盘读取本地HDF5文件一样低，向末尾追加新数据的速度比DataFrame快两个数量级。这是因为存储格式针对数据类型和用例以及现代文件系统/硬件特性进行了优化。
-
-如果您配置了数据轮询器，就可以开始从GDAX拉取数据。
-有关更多信息，请参阅[包](./contrib/gdaxfeeder/)
+### Massive数据源
+[massive](./contrib/massive/) 后台工作器插件支持实时 WebSocket 行情、REST 历史回补、平文件导入与标的数据同步。有关更多信息，请参阅 [contrib/massive/README.md](./contrib/massive/README.md)。
 
 ### 磁盘聚合
 此插件允许您只担心写入tick/分钟级别数据。此插件处理基于时间的磁盘聚合。有关更多信息，请参阅[包](./contrib/ondiskagg/)
@@ -331,7 +328,8 @@ replication:
 如果您有兴趣改进MarketStore，我们非常欢迎！只需在GitHub上提交问题或请求，或联系oss@alpaca.markets。在打开PR之前，请确保测试通过-
 
 ``` sh
-make unittest
+make lint
+make test-race
 ```
 
 ### 插件开发
