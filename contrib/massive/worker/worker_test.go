@@ -1,4 +1,4 @@
-package worker
+package worker_test
 
 import (
 	"context"
@@ -7,20 +7,21 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/alpacahq/marketstore/v4/contrib/massive/worker"
 )
 
 func TestNewWorkerPool(t *testing.T) {
 	ctx := context.Background()
-	wp := NewWorkerPool(ctx, 2)
+	wp := worker.NewWorkerPool(ctx, 2)
 	assert.NotNil(t, wp)
-	assert.NotNil(t, wp.input)
 
 	wp.CloseAndWait()
 }
 
 func TestWorkerPoolDo(t *testing.T) {
 	ctx := context.Background()
-	wp := NewWorkerPool(ctx, 2)
+	wp := worker.NewWorkerPool(ctx, 2)
 
 	var counter int32
 	for i := 0; i < 10; i++ {
@@ -35,7 +36,7 @@ func TestWorkerPoolDo(t *testing.T) {
 
 func TestWorkerPoolContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	wp := NewWorkerPool(ctx, 2)
+	wp := worker.NewWorkerPool(ctx, 2)
 
 	var counter int32
 
@@ -65,7 +66,7 @@ func TestWorkerPoolContextCancellation(t *testing.T) {
 
 func TestWorkerPoolCloseAndWait(t *testing.T) {
 	ctx := context.Background()
-	wp := NewWorkerPool(ctx, 2)
+	wp := worker.NewWorkerPool(ctx, 2)
 
 	var counter int32
 	for i := 0; i < 5; i++ {
@@ -83,7 +84,7 @@ func TestWorkerPoolCloseAndWait(t *testing.T) {
 
 func TestWorkerPoolDoAfterClose(t *testing.T) {
 	ctx := context.Background()
-	wp := NewWorkerPool(ctx, 2)
+	wp := worker.NewWorkerPool(ctx, 2)
 
 	wp.CloseAndWait()
 

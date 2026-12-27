@@ -1,6 +1,7 @@
 package pool_test
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,10 +12,10 @@ import (
 
 func TestPool(t *testing.T) {
 	t.Parallel()
-	jobCount := 0
+	var jobCount atomic.Int32
 
 	job := func(input []byte) {
-		jobCount++
+		jobCount.Add(1)
 	}
 	p := pool.NewPool(10, job)
 
@@ -28,5 +29,5 @@ func TestPool(t *testing.T) {
 	close(cc)
 	<-time.After(time.Second)
 
-	assert.Equal(t, 10, jobCount)
+	assert.Equal(t, int32(10), jobCount.Load())
 }
