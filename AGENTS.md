@@ -24,25 +24,34 @@ make generate           # Run go:generate directives
 make generate-sql       # Regenerate ANTLR SQL parser
 ```
 
-## Test Commands
+## Test & Lint Commands
 
 ```bash
-# All unit tests
-make unit-test                    # go test -coverprofile=coverage.txt -covermode=atomic ./...
+# Architecture enforcement & linting (fast, run before every commit)
+make lint                         # arch-lint + arch-test + golangci-lint
+make arch-lint                    # Custom go/analysis analyzers (ARCHLINT_FLAGS=-fix applies SuggestedFixes)
+make arch-test                    # Whole-program AST ratchets + tools/archlint analysistest suites
+make review-metrics               # Deterministic JSON/Markdown guardrail scorecard for reviewing agents
+
+# Race-checked unit tests (all packages except legacy contrib/stream/shelf)
+make test-race
+
+# All unit tests (including legacy shelf)
+make unit-test                    # go test -p 2 -coverprofile=coverage.txt -covermode=atomic ./...
 
 # Single package tests
-go test ./executor/...            # Test one package
-go test ./catalog/... -run TestName  # Single test by name
-go test -v ./frontend/... -run TestQuery  # Verbose single test
+go test -race ./executor/...      # Test one package
+go test -race ./catalog/... -run TestName
+go test -v ./frontend/... -run TestQuery
 
 # Integration tests (require Docker)
 make integration-test-jsonrpc     # Python pytest via Docker, JSON-RPC API
 make integration-test-grpc        # Python pytest via Docker, gRPC API
-make integration-test-contrib     # Tests contrib/ice plugin
 
 # Reference data (package refdata): these tests need Postgres. Without
 # REFDATA_TEST_DSN they SKIP, and `make unit-test` passes without running them.
-# The DSN is a superuser's, in URL form; each test creates its own database.
+# `make refdata-test` sets REFDATA_REQUIRE_POSTGRES_TESTS=1 so missing Postgres
+# fails closed.
 REFDATA_TEST_DSN=postgres://tester@127.0.0.1:5432/postgres make refdata-test
 
 # Full suite (build + unit + integration)
@@ -55,10 +64,23 @@ make replication-test
 scripts/coverage.sh ./executor/...
 ```
 
+## Architecture & Coding Agent Golden Paths
+
+Read [`docs/go-architecture-conventions.md`](docs/go-architecture-conventions.md) for the full `dakimura`-aligned architecture constitution and [`docs/REVIEW_BASELINE.md`](docs/REVIEW_BASELINE.md) for the adversarial review checklist.
+
+| Task | Golden Path (Do This) | Never Do This |
+|---|---|---|
+| **Wiring dependencies** | Add provider methods on `internal/di.Container` and pass narrow interfaces via constructor parameters. | Accessing `executor.ThisInstance`, `utils.InstanceConfig`, `refdata.Default()`, or adding new package-level mutable state. |
+| **Core vs. `contrib/`** | Keep shared helpers in `utils/*` (`utils/pool`, `utils/io`, `utils/log`); `contrib/*` plugins depend inward on core. | Importing `contrib/*` from any core package (`catalog`, `executor`, `frontend`, `replication`, `refdata`, `internal/di`, `uda`). |
+| **Frontend writes & replica safety** | Write strictly through injected `frontend.Writer` (`s.writer.WriteCSM`). | Calling `executor.WriteCSM` directly from `frontend/` (bypasses replica `ErrorWriter`). |
+| **Reference data (Postgres)** | Call `refdata.Open` + `CheckVersion` everywhere except master startup (`internal/di` calls `refdata.OpenAndMigrate`). Keep all SQL/pgx/goose inside `refdata/`. | Calling `refdata.OpenAndMigrate` outside `internal/di`, importing `pgx`/`database/sql` outside `refdata/`, or skipping Postgres tests without honoring `REFDATA_REQUIRE_POSTGRES_TESTS=1`. |
+| **HTTP clients/servers & logging** | Use explicit `&http.Client{Timeout: ...}` (closing `resp.Body`), `&http.Server{ReadHeaderTimeout: ...}`, and `utils/log`. | `http.DefaultClient`, `http.Get`/`Post`/`ListenAndServe`, bare `&http.Client{}`, `&http.Server{}` without `ReadHeaderTimeout`, or `fmt.Print*` outside `cmd/`. |
+| **Errors & timezones** | Wrap errors with `fmt.Errorf("...: %w", err)` and match with `errors.Is`/`errors.As`. Handle `time.LoadLocation` errors or use `calendar.Nasdaq.Tz()`. | Introducing `github.com/pkg/errors` in modern packages, `jsoniter`/`reflect2`, or discarding `time.LoadLocation` errors (`var ny, _ = ...`). |
+| **Plugins & ABI** | Propagate `GOFLAGS="$(GOFLAGS)"` (`-tags=netgo -trimpath`) and `-buildmode=plugin` in every plugin `Makefile`. | Overriding `GOFLAGS` or dropping `-trimpath` / `-tags=netgo` in plugin builds. |
+
 ## Linting
 
-No linter is configured. The only code quality check is `make fmt` (`go fmt ./...`).
-Use `go vet ./...` to catch common issues. Some contrib plugins run `go vet` in their Makefiles.
+Configured via `.golangci.yml` (`golangci-lint` v2), `tools/archlint` (`go/analysis`), and `internal/archtest` (AST ratchets). Run `make lint` before every commit.
 
 ## Project Structure
 
@@ -179,7 +201,7 @@ The logger is a global singleton -- do not pass it through function parameters.
 - **Mocking**: `github.com/golang/mock` for interface mocks
 - **Parallel tests**: `t.Parallel()` used in some tests but not required everywhere
 - **Table-driven tests**: Used in `replication/` but most tests use standalone `TestXxx` functions
-- **Race detector**: Disabled globally (`contrib/stream/shelf/shelf_test.go` fails with `-race`)
+- **Race detector**: Use `make test-race` to run `-race` on every package except legacy `contrib/stream/shelf` (`shelf_test.go` fails with `-race`)
 
 ### Comments and Documentation
 
