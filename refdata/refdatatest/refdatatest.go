@@ -23,13 +23,20 @@ import (
 // databases, for example postgres://user:pass@127.0.0.1:5432/postgres.
 const EnvDSN = "REFDATA_TEST_DSN"
 
+// EnvRequirePostgres, when set to "1", causes missing EnvDSN to fail the test
+// instead of skipping it (fail-closed CI / refdata-test verification).
+const EnvRequirePostgres = "REFDATA_REQUIRE_POSTGRES_TESTS"
+
 // NewDatabase creates an empty database for the test and drops it when the
 // test ends. It returns the database's DSN. The test is skipped when EnvDSN is
-// not set.
+// not set, unless EnvRequirePostgres=1 is set (in which case it fails closed).
 func NewDatabase(t testing.TB) string {
 	t.Helper()
 	base := os.Getenv(EnvDSN)
 	if base == "" {
+		if os.Getenv(EnvRequirePostgres) == "1" {
+			t.Fatalf("%s is not set while %s=1: Postgres is required", EnvDSN, EnvRequirePostgres)
+		}
 		t.Skipf("%s is not set: no Postgres to test against", EnvDSN)
 	}
 	u, err := url.Parse(base)

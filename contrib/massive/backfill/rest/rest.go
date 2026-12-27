@@ -37,7 +37,7 @@ const (
 )
 
 // NY is the New York timezone used for market-day calculations.
-var NY, _ = time.LoadLocation("America/New_York")
+var NY = calendar.Nasdaq.Tz()
 
 // restExchangeMap resolves exchange ids to SIP chars for the REST backfiller.
 // It is initialized lazily (and falls back to the static table) so the REST
