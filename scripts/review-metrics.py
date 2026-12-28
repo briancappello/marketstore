@@ -61,7 +61,7 @@ def _run(cmd: list[str], cwd: pathlib.Path) -> subprocess.CompletedProcess[str]:
 def resolve_base_ref(repo_root: pathlib.Path, explicit_base: str | None) -> str:
     if explicit_base:
         return explicit_base
-    for candidate in ("origin/master", "master", "origin/main", "main"):
+    for candidate in ("origin/main", "main", "origin/master", "master"):
         proc = _run(["git", "rev-parse", "--verify", candidate], cwd=repo_root)
         if proc.returncode == 0:
             mb = _run(["git", "merge-base", candidate, "HEAD"], cwd=repo_root)
@@ -359,7 +359,7 @@ def format_markdown(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", default=None, help="Git base ref/SHA (default: merge-base with origin/master)")
+    parser.add_argument("--base", default=None, help="Git base ref/SHA (default: merge-base with origin/main)")
     parser.add_argument("--head", default="WORKTREE", help="Git head ref or WORKTREE (default: WORKTREE)")
     parser.add_argument("--skip-archlint", action="store_true", help="Skip running tools/archlint")
     parser.add_argument("--markdown", action="store_true", help="Print Markdown table instead of JSON")
